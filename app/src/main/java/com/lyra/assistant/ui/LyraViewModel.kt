@@ -2,100 +2,138 @@ package com.lyra.assistant.ui
 
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
 import com.lyra.assistant.ai.ApiKeyStore
+import com.lyra.assistant.ai.GeminiClient
+import com.lyra.assistant.ai.LyraBrain
+import com.lyra.assistant.ai.VoiceManager
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 
-data class LyraUiState(
-    val hasApiKey: Boolean = false,
-    val statusText: String = "No API key saved",
-    val isSaveSuccess: Boolean = false,
-    val isSaveError: Boolean = false,
-    val saveMessage: String? = null
-)
+class LyraViewModel(application: Application) : AndroidViewModel(application) {
 
-class LyraViewModel(
-    application: Application
-) : AndroidViewModel(application) {
+    private val keyStore = ApiKeyStore(application)
+    private var brain: LyraBrain? = keyStore.getKey()
+        ?.takeIf { it.isNotBlank() }
+        ?.let { LyraBrain(GeminiClient(it)) }
 
-    private val apiKeyStore = ApiKeyStore(application)
+    private val _state = MutableStateFlow(LyraState.IDLE)
+    val state: StateFlow<LyraState> = _state.asStateFlow()
 
-    private val _uiState = MutableStateFlow(
-        initialState(apiKeyStore.hasKey())
+    private val _lastReply = MutableStateFlow("")
+    val lastReply: StateFlow<String> = _lastReply.asStateFlow()
+
+    private val _notice = MutableStateFlow<String?>(null)
+    val notice: StateFlow<String?> = _notice.asStateFlow()
+
+    private val _hasKey = MutableStateFlow(brain != null)
+    val hasKey: StateFlow<Boolean> = _hasKey.asStateFlow()
+
+    private val _statusText = MutableStateFlow(
+        if (brain != null) "Gemini API key saved" else "API key required"
     )
-    val uiState: StateFlow<LyraUiState> = _uiState.asStateFlow()
+    val statusText: StateFlow<String> = _statusText.asStateFlow()
 
-    fun saveApiKey(rawKey: String) {
-        val trimmedKey = rawKey.trim()
-        if (trimmedKey.isEmpty()) {
-            _uiState.update {
-                it.copy(
-                    isSaveSuccess = false,
-                    isSaveError = true,
-                    saveMessage = "Please enter a valid Gemini API key."
-                )
-            }
+    private val voice = VoiceManager(
+        context = application,
+        onSpeechResult = { text -> handleUserText(text) },
+        onFailure = { message ->
+            _notice.value = message
+            _state.value = LyraState.IDLE
+            _statusText.value = LyraState.IDLE.label()
+        },
+        onSpeakingDone = {
+            _state.value = LyraState.IDLE
+            _statusText.value = LyraState.IDLE.label()
+        }
+    )
+
+    fun startListening() {
+        if (_state.value != LyraState.IDLE) return
+        _state.value = LyraState.LISTENING
+        _statusText.value = LyraState.LISTENING.label()
+        voice.startListening()
+    }
+
+    fun sendText(text: String) {
+        handleUserText(text.trim())
+    }
+
+    fun saveApiKey(key: String) {
+        val trimmed = key.trim()
+        if (trimmed.isEmpty()) {
+            _notice.value = "Please paste a valid Gemini API key."
             return
         }
 
-        val saved = apiKeyStore.saveKey(trimmedKey)
-        if (saved) {
-            _uiState.update {
-                it.copy(
-                    hasApiKey = true,
-                    statusText = "Gemini API key saved",
-                    isSaveSuccess = true,
-                    isSaveError = false,
-                    saveMessage = "API key saved successfully."
-                )
-            }
+        val saved = keyStore.saveKey(trimmed)
+        if (saved && keyStore.hasKey()) {
+            brain = LyraBrain(GeminiClient(trimmed))
+            _hasKey.value = true
+            _statusText.value = "Gemini API key saved"
+            _notice.value = "API key saved successfully!"
         } else {
-            _uiState.update {
-                it.copy(
-                    hasApiKey = apiKeyStore.hasKey(),
-                    statusText = "Failed to save API key",
-                    isSaveSuccess = false,
-                    isSaveError = true,
-                    saveMessage = "Could not save the API key. Please try again."
-                )
-            }
+            val stillHasKey = keyStore.hasKey()
+            _hasKey.value = stillHasKey
+            _statusText.value = if (stillHasKey) "Gemini API key saved" else "API key not saved"
+            _notice.value = "API key save nahi ho payi. Dobara try karo."
         }
     }
 
     fun clearApiKey() {
-        if (apiKeyStore.clearKey()) {
-            _uiState.update {
-                LyraUiState(
-                    hasApiKey = false,
-                    statusText = "No API key saved",
-                    saveMessage = "API key removed."
-                )
+        if (keyStore.clearKey()) {
+            brain = null
+            _hasKey.value = false
+            _statusText.value = "API key required"
+            _notice.value = "API key removed."
+        }
+    }
+
+    fun clearNotice() {
+        _notice.value = null
+    }
+
+    private fun handleUserText(text: String) {
+        if (text.isBlank()) {
+            _state.value = LyraState.IDLE
+            _statusText.value = LyraState.IDLE.label()
+            return
+        }
+        val currentBrain = brain ?: keyStore.getKey()
+            ?.takeIf { it.isNotBlank() }
+            ?.let { LyraBrain(GeminiClient(it)) }
+            ?.also {
+                brain = it
+                _hasKey.value = true
+            }
+        if (currentBrain == null) {
+            _hasKey.value = false
+            _statusText.value = "API key required"
+            _notice.value = "Pehle Gemini API key daalo"
+            _state.value = LyraState.IDLE
+            return
+        }
+        _state.value = LyraState.THINKING
+        _statusText.value = LyraState.THINKING.label()
+        viewModelScope.launch {
+            try {
+                val reply = currentBrain.reply(text)
+                _lastReply.value = reply
+                _state.value = LyraState.SPEAKING
+                _statusText.value = LyraState.SPEAKING.label()
+                voice.speak(reply)
+            } catch (e: Exception) {
+                _notice.value = "Kuch gadbad ho gayi: ${e.message ?: "unknown error"}"
+                _state.value = LyraState.IDLE
+                _statusText.value = LyraState.IDLE.label()
             }
         }
     }
 
-    fun refreshKeyStatus() {
-        val hasKey = apiKeyStore.hasKey()
-        _uiState.update {
-            it.copy(
-                hasApiKey = hasKey,
-                statusText = if (hasKey) "Gemini API key saved" else "No API key saved"
-            )
-        }
-    }
-
-    fun clearSaveMessage() {
-        _uiState.update {
-            it.copy(saveMessage = null, isSaveSuccess = false, isSaveError = false)
-        }
-    }
-
-    private fun initialState(hasKey: Boolean): LyraUiState {
-        return LyraUiState(
-            hasApiKey = hasKey,
-            statusText = if (hasKey) "Gemini API key saved" else "No API key saved"
-        )
+    override fun onCleared() {
+        voice.release()
+        super.onCleared()
     }
 }
