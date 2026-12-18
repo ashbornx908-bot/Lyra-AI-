@@ -7,6 +7,7 @@ import com.lyra.assistant.ai.ApiKeyStore
 import com.lyra.assistant.ai.GeminiClient
 import com.lyra.assistant.ai.LyraBrain
 import com.lyra.assistant.ai.VoiceManager
+import com.lyra.assistant.automation.LastImageStore
 import com.lyra.assistant.automation.LyraToolExecutor
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -15,12 +16,16 @@ import kotlinx.coroutines.launch
 
 class LyraViewModel(application: Application) : AndroidViewModel(application) {
 
+    private val appContext: Application = application
     private val keyStore = ApiKeyStore(application)
     private val toolExecutor = LyraToolExecutor(application) { keyStore.getKey() }
 
     private val _state = MutableStateFlow(LyraState.IDLE)
     val state: StateFlow<LyraState> = _state.asStateFlow()
 
+
+    private val _lastImage = MutableStateFlow(LastImageStore.get(application))
+    val lastImage: StateFlow<String?> = _lastImage.asStateFlow()
 
     private var brain: LyraBrain? = keyStore.getKey()?.let { makeBrain(it) }
 
@@ -73,6 +78,9 @@ class LyraViewModel(application: Application) : AndroidViewModel(application) {
     private fun makeBrain(key: String): LyraBrain =
         LyraBrain(GeminiClient(key), toolExecutor) { running ->
             setState(if (running) LyraState.AUTOMATING else LyraState.THINKING)
+            if (!running) {
+                _lastImage.value = LastImageStore.get(appContext)
+            }
         }
 
     private fun handleUserText(text: String) {
@@ -91,6 +99,7 @@ class LyraViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 val reply = currentBrain.reply(text)
                 _lastReply.value = reply
+                _lastImage.value = LastImageStore.get(appContext)
                 setState(LyraState.SPEAKING)
                 voice.speak(reply)
             } catch (e: Exception) {

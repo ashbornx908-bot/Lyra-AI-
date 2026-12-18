@@ -6,6 +6,7 @@ import com.lyra.assistant.ai.GeminiClient
 import com.lyra.assistant.ai.PromptExpander
 import com.lyra.assistant.ai.ToolExecutor
 import org.json.JSONObject
+import java.io.IOException
 
 class LyraToolExecutor(
     private val context: Context,
@@ -35,8 +36,18 @@ class LyraToolExecutor(
         } catch (e: Exception) {
             return "error: could not write the image prompt (${e.message})"
         }
+
+        val startMs = System.currentTimeMillis()
         val result = ChatGptSender.generate(context, prompt)
-        return "$result. Prompt used: ${prompt.take(160)}"
+        if (!result.startsWith("ok")) {
+            return "$result. Prompt used: ${prompt.take(120)}"
+        }
+        val saved = try {
+            ImageFinder.saveLatestDownload(context, startMs)
+        } catch (e: IOException) {
+            "error: image save failed (${e.message})"
+        }
+        return "$result. $saved. Prompt used: ${prompt.take(120)}"
     }
 
     private fun openApp(appName: String): String {

@@ -42,12 +42,22 @@ object ChatGptSender {
                 UiHelpers.findByDescription(root, "Stop") != null
             if (generating) sawGenerating = true
             if (sawGenerating && !generating) {
+                tapDownload()
                 return "ok: ChatGPT finished generating the image"
             }
             if (!sawGenerating && elapsed > NO_STOP_GRACE_MS) {
+                tapDownload()
                 return "ok: prompt sent to ChatGPT, check the app for the result"
             }
         }
         return "error: ChatGPT was still generating after 4 minutes"
+    }
+
+    private suspend fun tapDownload() {
+        val button = UiHelpers.waitForNode(PACKAGE, 6_000L) { root ->
+            UiHelpers.findByDescription(root, "Download")
+        } ?: return
+        UiHelpers.clickNode(button)
+        delay(1_500)
     }
 }

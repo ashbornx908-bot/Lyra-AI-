@@ -7,13 +7,22 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.lyra.assistant.ui.LyraBackground
 import com.lyra.assistant.ui.LyraDashboardScreen
 import com.lyra.assistant.ui.LyraOverlayBus
 import com.lyra.assistant.ui.LyraTheme
 import com.lyra.assistant.ui.LyraViewModel
+import com.lyra.assistant.ui.SetupScreen
+import com.lyra.assistant.ui.allPermissionsGranted
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -24,24 +33,43 @@ class MainActivity : ComponentActivity() {
                     modifier = Modifier.fillMaxSize(),
                     color = LyraBackground
                 ) {
+                    val context = LocalContext.current
+                    var refreshKey by remember { mutableIntStateOf(0) }
+                    var showSetup by remember { mutableStateOf(!allPermissionsGranted(context)) }
+
+                    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+                        refreshKey += 1
+                    }
+
                     val vm: LyraViewModel = viewModel()
                     val state by vm.state.collectAsState()
                     val hasKey by vm.hasKey.collectAsState()
                     val lastReply by vm.lastReply.collectAsState()
                     val notice by vm.notice.collectAsState()
+                    val sparks by vm.sparks.collectAsState()
+                    val lastImage by vm.lastImage.collectAsState()
                     val overlayRunning by LyraOverlayBus.running.collectAsState()
 
-                    LyraDashboardScreen(
-                        state = state,
-                        hasKey = hasKey,
-                        lastReply = lastReply,
-                        notice = notice,
-                        overlayRunning = overlayRunning,
-                        onStartListening = vm::startListening,
-                        onSendText = vm::sendText,
-                        onSaveApiKey = vm::saveApiKey,
-                        onNoticeShown = vm::clearNotice
-                    )
+                    if (showSetup) {
+                        SetupScreen(
+                            refreshKey = refreshKey,
+                            onLaunch = { showSetup = false }
+                        )
+                    } else {
+                        LyraDashboardScreen(
+                            state = state,
+                            hasKey = hasKey,
+                            lastReply = lastReply,
+                            notice = notice,
+                            sparks = sparks,
+                            lastImage = lastImage,
+                            overlayRunning = overlayRunning,
+                            onStartListening = vm::startListening,
+                            onSendText = vm::sendText,
+                            onSaveApiKey = vm::saveApiKey,
+                            onNoticeShown = vm::clearNotice
+                        )
+                    }
                 }
             }
         }
