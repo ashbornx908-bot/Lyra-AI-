@@ -12,7 +12,7 @@ data class ChatTurn(val role: String, val text: String)
 
 class GeminiClient(private val apiKey: String) {
 
-    private val model = "gemini-2.5-flash"
+    private val model = "gemini-3.5-flash-lite"
 
     suspend fun generate(systemPrompt: String, history: List<ChatTurn>): String =
         withContext(Dispatchers.IO) {
@@ -33,7 +33,7 @@ class GeminiClient(private val apiKey: String) {
                 .put("contents", contents)
                 .put(
                     "generationConfig",
-                    JSONObject().put("maxOutputTokens", 300).put("temperature", 0.8)
+                    JSONObject().put("maxOutputTokens", 1024).put("temperature", 0.8)
                 )
 
             val url = URL("https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent")
@@ -43,7 +43,7 @@ class GeminiClient(private val apiKey: String) {
                 readTimeout = 30_000
                 doOutput = true
                 setRequestProperty("Content-Type", "application/json")
-                setRequestProperty("x-goog-api-key", apiKey)
+                setRequestProperty("x-goog-api-key", apiKey.trim())
             }
 
             try {
