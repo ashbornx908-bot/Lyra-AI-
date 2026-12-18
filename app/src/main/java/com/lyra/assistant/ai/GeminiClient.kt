@@ -8,42 +8,44 @@ import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 
-data class ChatTurn(val role: String, val text: String)
+sealed class GeminiReply {
+    abstract val content: JSONObject
+
+    class Text(val text: String, override val content: JSONObject) : GeminiReply()
+
+    class Call(
+        val name: String,
+        val args: JSONObject,
+        override val content: JSONObject
+    ) : GeminiReply()
+}
 
 class GeminiClient(private val apiKey: String) {
 
     private val model = "gemini-3.5-flash-lite"
 
-    suspend fun generate(systemPrompt: String, history: List<ChatTurn>): String =
+    suspend fun generate(systemPrompt: String, contents: List<JSONObject>): GeminiReply =
         withContext(Dispatchers.IO) {
-            val contents = JSONArray()
-            history.forEach { turn ->
-                contents.put(
-                    JSONObject()
-                        .put("role", turn.role)
-                        .put("parts", JSONArray().put(JSONObject().put("text", turn.text)))
-                )
-            }
-
             val body = JSONObject()
                 .put(
                     "systemInstruction",
                     JSONObject().put("parts", JSONArray().put(JSONObject().put("text", systemPrompt)))
                 )
-                .put("contents", contents)
+                .put("contents", JSONArray(contents))
+                .put("tools", LyraTools.declarations)
                 .put(
                     "generationConfig",
-                    JSONObject().put("maxOutputTokens", 1024).put("temperature", 0.8)
+                    JSONObject().put("maxOutputTokens", 400).put("temperature", 0.8)
                 )
 
             val url = URL("https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent")
             val conn = (url.openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
                 connectTimeout = 15_000
-                readTimeout = 30_000
+                readTimeout = 60_000
                 doOutput = true
                 setRequestProperty("Content-Type", "application/json")
-                setRequestProperty("x-goog-api-key", apiKey.trim())
+                setRequestProperty("x-goog-api-key", apiKey)
             }
 
             try {
@@ -54,20 +56,37 @@ class GeminiClient(private val apiKey: String) {
                 if (code !in 200..299) {
                     throw IOException("Gemini error $code: ${raw.take(200)}")
                 }
-
-                val parts = JSONObject(raw)
-                    .getJSONArray("candidates")
-                    .getJSONObject(0)
-                    .getJSONObject("content")
-                    .getJSONArray("parts")
-
-                val text = StringBuilder()
-                for (i in 0 until parts.length()) {
-                    text.append(parts.getJSONObject(i).optString("text"))
-                }
-                text.toString().trim().ifEmpty { throw IOException("Empty reply from Gemini") }
+                parseReply(raw)
             } finally {
                 conn.disconnect()
             }
         }
+
+    private fun parseReply(raw: String): GeminiReply {
+        val content = JSONObject(raw)
+            .getJSONArray("candidates")
+            .getJSONObject(0)
+            .getJSONObject("content")
+        val parts = content.getJSONArray("parts")
+
+        for (i in 0 until parts.length()) {
+            val part = parts.getJSONObject(i)
+            if (part.has("functionCall")) {
+                val call = part.getJSONObject("functionCall")
+                return GeminiReply.Call(
+                    name = call.getString("name"),
+                    args = call.optJSONObject("args") ?: JSONObject(),
+                    content = content
+                )
+            }
+        }
+
+        val text = buildString {
+            for (i in 0 until parts.length()) {
+                append(parts.getJSONObject(i).optString("text"))
+            }
+        }.trim()
+        if (text.isEmpty()) throw IOException("Empty reply from Gemini")
+        return GeminiReply.Text(text, content)
+    }
 }
