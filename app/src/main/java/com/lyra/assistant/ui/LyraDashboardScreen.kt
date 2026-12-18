@@ -206,6 +206,7 @@ fun greetingFor(hour: Int): String = when {
 }
 
 @Composable
+private fun TopBar(onMenuClick: () -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -227,6 +228,7 @@ fun greetingFor(hour: Int): String = when {
             IconButton(onClick = { }) {
                 Icon(Icons.Filled.Notifications, contentDescription = "Notifications", tint = LyraText)
             }
+            
         }
     }
 }
