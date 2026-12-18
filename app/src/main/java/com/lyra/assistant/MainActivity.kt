@@ -29,7 +29,6 @@ class MainActivity : ComponentActivity() {
                     val hasKey by vm.hasKey.collectAsState()
                     val lastReply by vm.lastReply.collectAsState()
                     val notice by vm.notice.collectAsState()
-                    val sparks by vm.sparks.collectAsState()
                     val overlayRunning by LyraOverlayBus.running.collectAsState()
 
                     LyraDashboardScreen(
@@ -37,7 +36,6 @@ class MainActivity : ComponentActivity() {
                         hasKey = hasKey,
                         lastReply = lastReply,
                         notice = notice,
-                        sparks = sparks,
                         overlayRunning = overlayRunning,
                         onStartListening = vm::startListening,
                         onSendText = vm::sendText,

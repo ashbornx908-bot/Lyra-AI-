@@ -79,7 +79,6 @@ fun LyraDashboardScreen(
     hasKey: Boolean,
     lastReply: String,
     notice: String?,
-    sparks: Int,
     overlayRunning: Boolean,
     onStartListening: () -> Unit,
     onSendText: (String) -> Unit,
@@ -109,7 +108,7 @@ fun LyraDashboardScreen(
             .fillMaxSize()
             .background(LyraBackground)
     ) {
-        TopBar(sparks = sparks, onMenuClick = { showSettings = true })
+        TopBar(onMenuClick = { showSettings = true })
 
         Column(
             modifier = Modifier
@@ -207,7 +206,6 @@ fun greetingFor(hour: Int): String = when {
 }
 
 @Composable
-private fun TopBar(sparks: Int, onMenuClick: () -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -229,7 +227,6 @@ private fun TopBar(sparks: Int, onMenuClick: () -> Unit) {
             IconButton(onClick = { }) {
                 Icon(Icons.Filled.Notifications, contentDescription = "Notifications", tint = LyraText)
             }
-            SparksBadge(count = sparks)
         }
     }
 }

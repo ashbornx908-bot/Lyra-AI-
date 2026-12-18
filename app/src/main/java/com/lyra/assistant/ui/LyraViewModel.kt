@@ -8,7 +8,6 @@ import com.lyra.assistant.ai.GeminiClient
 import com.lyra.assistant.ai.LyraBrain
 import com.lyra.assistant.ai.VoiceManager
 import com.lyra.assistant.automation.LyraToolExecutor
-import com.lyra.assistant.automation.SparkCounter
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -18,13 +17,10 @@ class LyraViewModel(application: Application) : AndroidViewModel(application) {
 
     private val keyStore = ApiKeyStore(application)
     private val toolExecutor = LyraToolExecutor(application)
-    private val sparkCounter = SparkCounter(application)
 
     private val _state = MutableStateFlow(LyraState.IDLE)
     val state: StateFlow<LyraState> = _state.asStateFlow()
 
-    private val _sparks = MutableStateFlow(sparkCounter.remaining())
-    val sparks: StateFlow<Int> = _sparks.asStateFlow()
 
     private var brain: LyraBrain? = keyStore.getKey()?.let { makeBrain(it) }
 
@@ -77,7 +73,6 @@ class LyraViewModel(application: Application) : AndroidViewModel(application) {
     private fun makeBrain(key: String): LyraBrain =
         LyraBrain(GeminiClient(key), toolExecutor) { running ->
             setState(if (running) LyraState.AUTOMATING else LyraState.THINKING)
-            if (!running) _sparks.value = sparkCounter.remaining()
         }
 
     private fun handleUserText(text: String) {
@@ -96,7 +91,6 @@ class LyraViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 val reply = currentBrain.reply(text)
                 _lastReply.value = reply
-                _sparks.value = sparkCounter.remaining()
                 setState(LyraState.SPEAKING)
                 voice.speak(reply)
             } catch (e: Exception) {

@@ -7,12 +7,8 @@ import org.json.JSONObject
 
 class LyraToolExecutor(private val context: Context) : ToolExecutor {
 
-    private val sparks = SparkCounter(context)
 
     override suspend fun execute(name: String, args: JSONObject): String {
-        if (name in COSTED_TOOLS && !sparks.tryUse()) {
-            return "error: aaj ke Sparks khatam ho gaye, kal phir try karna"
-        }
         return when (name) {
             "open_app" -> openApp(args.optString("app_name"))
             "send_whatsapp" -> WhatsAppSender.send(
