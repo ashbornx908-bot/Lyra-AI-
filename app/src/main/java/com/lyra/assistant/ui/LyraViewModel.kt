@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import com.lyra.assistant.ai.ApiKeyStore
 import com.lyra.assistant.ai.GeminiClient
 import com.lyra.assistant.ai.LyraBrain
+import com.lyra.assistant.ai.LyraToolExecutor
 import com.lyra.assistant.ai.VoiceManager
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -15,9 +16,16 @@ import kotlinx.coroutines.launch
 class LyraViewModel(application: Application) : AndroidViewModel(application) {
 
     private val keyStore = ApiKeyStore(application)
+    private val tools = LyraToolExecutor(application)
     private var brain: LyraBrain? = keyStore.getKey()
         ?.takeIf { it.isNotBlank() }
-        ?.let { LyraBrain(GeminiClient(it)) }
+        ?.let {
+            LyraBrain(
+                client = GeminiClient(it),
+                tools = tools,
+                onToolRunning = { running -> handleToolRunning(running) }
+            )
+        }
 
     private val _state = MutableStateFlow(LyraState.IDLE)
     val state: StateFlow<LyraState> = _state.asStateFlow()
@@ -70,7 +78,11 @@ class LyraViewModel(application: Application) : AndroidViewModel(application) {
 
         val saved = keyStore.saveKey(trimmed)
         if (saved && keyStore.hasKey()) {
-            brain = LyraBrain(GeminiClient(trimmed))
+            brain = LyraBrain(
+                client = GeminiClient(trimmed),
+                tools = tools,
+                onToolRunning = { running -> handleToolRunning(running) }
+            )
             _hasKey.value = true
             _statusText.value = "Gemini API key saved"
             _notice.value = "API key saved successfully!"
@@ -95,6 +107,15 @@ class LyraViewModel(application: Application) : AndroidViewModel(application) {
         _notice.value = null
     }
 
+    private fun handleToolRunning(running: Boolean) {
+        if (running) {
+            _state.value = LyraState.THINKING
+            _statusText.value = "Kaam kar rahi hoon..."
+        } else if (_state.value == LyraState.THINKING) {
+            _statusText.value = LyraState.THINKING.label()
+        }
+    }
+
     private fun handleUserText(text: String) {
         if (text.isBlank()) {
             _state.value = LyraState.IDLE
@@ -103,7 +124,13 @@ class LyraViewModel(application: Application) : AndroidViewModel(application) {
         }
         val currentBrain = brain ?: keyStore.getKey()
             ?.takeIf { it.isNotBlank() }
-            ?.let { LyraBrain(GeminiClient(it)) }
+            ?.let {
+                LyraBrain(
+                    client = GeminiClient(it),
+                    tools = tools,
+                    onToolRunning = { running -> handleToolRunning(running) }
+                )
+            }
             ?.also {
                 brain = it
                 _hasKey.value = true
