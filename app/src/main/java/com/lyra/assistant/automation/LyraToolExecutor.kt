@@ -2,10 +2,15 @@ package com.lyra.assistant.automation
 
 import android.content.Context
 import android.content.Intent
+import com.lyra.assistant.ai.GeminiClient
+import com.lyra.assistant.ai.PromptExpander
 import com.lyra.assistant.ai.ToolExecutor
 import org.json.JSONObject
 
-class LyraToolExecutor(private val context: Context) : ToolExecutor {
+class LyraToolExecutor(
+    private val context: Context,
+    private val apiKey: () -> String?
+) : ToolExecutor {
 
 
     override suspend fun execute(name: String, args: JSONObject): String {
@@ -17,8 +22,21 @@ class LyraToolExecutor(private val context: Context) : ToolExecutor {
                 args.optString("message")
             )
             "take_screenshot" -> ScreenshotTool.capture(context)
+            "generate_in_chatgpt" -> generateInChatGpt(args.optString("topic"))
             else -> "error: unknown tool $name"
         }
+    }
+
+    private suspend fun generateInChatGpt(topic: String): String {
+        if (topic.isBlank()) return "error: topic is missing"
+        val key = apiKey() ?: return "error: Gemini API key is missing"
+        val prompt = try {
+            PromptExpander(GeminiClient(key)).expand(topic)
+        } catch (e: Exception) {
+            return "error: could not write the image prompt (${e.message})"
+        }
+        val result = ChatGptSender.generate(context, prompt)
+        return "$result. Prompt used: ${prompt.take(160)}"
     }
 
     private fun openApp(appName: String): String {
@@ -33,7 +51,7 @@ class LyraToolExecutor(private val context: Context) : ToolExecutor {
     }
 
     private companion object {
-        val COSTED_TOOLS = setOf("open_app", "send_whatsapp", "take_screenshot")
+        val COSTED_TOOLS = setOf("open_app", "send_whatsapp", "take_screenshot", "generate_in_chatgpt")
 
         val APP_PACKAGES = linkedMapOf(
             "whatsapp" to "com.whatsapp",

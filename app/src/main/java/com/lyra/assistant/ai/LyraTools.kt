@@ -36,6 +36,16 @@ object LyraTools {
                         required = emptyList()
                     )
                 )
+                .put(
+                    function(
+                        name = "generate_in_chatgpt",
+                        description = "Write a detailed image prompt from the user's topic and generate the image in the ChatGPT app. Only call this once you know the topic.",
+                        properties = mapOf(
+                            "topic" to "Short topic from the user, for example 'a cricket match thumbnail for my channel'"
+                        ),
+                        required = listOf("topic")
+                    )
+                )
         )
     )
 

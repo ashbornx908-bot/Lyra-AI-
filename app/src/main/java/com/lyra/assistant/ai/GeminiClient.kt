@@ -24,7 +24,11 @@ class GeminiClient(private val apiKey: String) {
 
     private val model = "gemini-3.5-flash-lite"
 
-    suspend fun generate(systemPrompt: String, contents: List<JSONObject>): GeminiReply =
+    suspend fun generate(
+        systemPrompt: String,
+        contents: List<JSONObject>,
+        withTools: Boolean = true
+    ): GeminiReply =
         withContext(Dispatchers.IO) {
             val body = JSONObject()
                 .put(
@@ -32,12 +36,12 @@ class GeminiClient(private val apiKey: String) {
                     JSONObject().put("parts", JSONArray().put(JSONObject().put("text", systemPrompt)))
                 )
                 .put("contents", JSONArray(contents))
-                .put("tools", LyraTools.declarations)
                 .put(
                     "generationConfig",
                     JSONObject().put("maxOutputTokens", 400).put("temperature", 0.8)
                 )
 
+            if (withTools) body.put("tools", LyraTools.declarations)
             val url = URL("https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent")
             val conn = (url.openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
