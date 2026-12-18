@@ -1,29 +1,27 @@
 package com.lyra.assistant.ai
 
 import android.content.Context
-import androidx.security.crypto.EncryptedSharedPreferences
-import androidx.security.crypto.MasterKey
+import android.content.SharedPreferences
 
 class ApiKeyStore(context: Context) {
+    private val prefs: SharedPreferences =
+        context.getSharedPreferences("lyra_prefs", Context.MODE_PRIVATE)
 
-    private val prefs = EncryptedSharedPreferences.create(
-        context,
-        "lyra_secure_prefs",
-        MasterKey.Builder(context)
-            .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
-            .build(),
-        EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-        EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
-    )
-
-    fun getKey(): String? =
-        prefs.getString(KEY_NAME, null)?.takeIf { it.isNotBlank() }
-
-    fun saveKey(key: String) {
-        prefs.edit().putString(KEY_NAME, key.trim()).apply()
+    fun saveKey(apiKey: String) {
+        prefs.edit().putString(KEY_GEMINI, apiKey.trim()).apply()
     }
 
-    private companion object {
-        const val KEY_NAME = "gemini_api_key"
+    fun getKey(): String {
+        return prefs.getString(KEY_GEMINI, "") ?: ""
+    }
+
+    fun hasKey(): Boolean = getKey().isNotBlank()
+
+    fun clearKey() {
+        prefs.edit().remove(KEY_GEMINI).apply()
+    }
+
+    companion object {
+        private const val KEY_GEMINI = "gemini_api_key"
     }
 }
