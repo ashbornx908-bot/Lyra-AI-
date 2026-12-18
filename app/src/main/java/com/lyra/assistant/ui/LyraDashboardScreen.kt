@@ -80,6 +80,10 @@ fun LyraDashboardScreen(
 ) {
     var input by remember { mutableStateOf("") }
     var showKeyDialog by remember { mutableStateOf(!hasKey) }
+    var pendingSaveCheck by remember { mutableStateOf(false) }
+    var localNotice by remember { mutableStateOf<String?>(null) }
+    var localNoticeIsError by remember { mutableStateOf(false) }
+
     val now = Calendar.getInstance()
     val context = LocalContext.current
 
@@ -89,12 +93,50 @@ fun LyraDashboardScreen(
         if (granted) onStartListening()
     }
 
+    // Open the API key dialog automatically if the key is missing or cleared.
+    LaunchedEffect(hasKey) {
+        if (!hasKey && !pendingSaveCheck) {
+            showKeyDialog = true
+        }
+    }
+
+    // Verify whether the save actually updated hasKey and show clear feedback.
+    LaunchedEffect(pendingSaveCheck, hasKey) {
+        if (!pendingSaveCheck) return@LaunchedEffect
+        if (hasKey) {
+            if (notice == null) {
+                localNotice = "API key saved successfully!"
+                localNoticeIsError = false
+            }
+            pendingSaveCheck = false
+        } else {
+            delay(350)
+            if (notice == null) {
+                localNotice = "API key save nahi ho payi. Dobara try karo."
+                localNoticeIsError = true
+                showKeyDialog = true
+            }
+            pendingSaveCheck = false
+        }
+    }
+
+    // Clear parent notices after 4 seconds (and hide fallback localNotice when parent sends one).
     LaunchedEffect(notice) {
         if (notice != null) {
+            localNotice = null
             delay(4000)
             onNoticeShown()
         }
     }
+
+    LaunchedEffect(localNotice) {
+        if (localNotice != null) {
+            delay(4000)
+            localNotice = null
+        }
+    }
+
+    val activeNotice = notice ?: localNotice
 
     Column(
         modifier = Modifier
@@ -119,20 +161,22 @@ fun LyraDashboardScreen(
             )
             AvatarPlaceholder()
             Spacer(Modifier.height(16.dp))
-            StatusPill(state.label())
+            StatusPill(
+                label = if (hasKey) state.label() else "API key missing — tap menu to add"
+            )
             Spacer(Modifier.height(16.dp))
+
+            if (activeNotice != null) {
+                NoticeBanner(
+                    text = activeNotice,
+                    isError = notice == null && localNoticeIsError
+                )
+                Spacer(Modifier.height(12.dp))
+            }
 
             if (lastReply.isNotBlank()) {
                 ReplyCard(lastReply)
                 Spacer(Modifier.height(16.dp))
-            }
-            if (notice != null) {
-                Text(
-                    text = notice,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = LyraCyan,
-                    modifier = Modifier.padding(bottom = 12.dp)
-                )
             }
 
             QuickActionRow()
@@ -167,9 +211,13 @@ fun LyraDashboardScreen(
     if (showKeyDialog) {
         ApiKeyDialog(
             onDismiss = { showKeyDialog = false },
-            onSave = { key ->
-                onSaveApiKey(key)
-                showKeyDialog = false
+            onSave = { rawKey ->
+                val cleaned = rawKey.trim()
+                if (cleaned.isNotEmpty()) {
+                    onSaveApiKey(cleaned)
+                    pendingSaveCheck = true
+                    showKeyDialog = false
+                }
             }
         )
     }
@@ -260,6 +308,26 @@ private fun StatusPill(label: String) {
             style = MaterialTheme.typography.labelLarge,
             color = LyraText,
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+        )
+    }
+}
+
+@Composable
+private fun NoticeBanner(text: String, isError: Boolean) {
+    val borderColor = if (isError) MaterialTheme.colorScheme.error else LyraCyan
+    val textColor = if (isError) MaterialTheme.colorScheme.error else LyraCyan
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(12.dp),
+        color = LyraSurface,
+        border = BorderStroke(1.dp, borderColor.copy(alpha = 0.7f))
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.Medium,
+            color = textColor,
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
         )
     }
 }
@@ -382,13 +450,15 @@ private fun ChatInputBar(
 @Composable
 private fun ApiKeyDialog(onDismiss: () -> Unit, onSave: (String) -> Unit) {
     var key by remember { mutableStateOf("") }
+    val trimmedKey = key.trim()
+
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Gemini API key") },
         text = {
             Column {
                 Text(
-                    text = "Google AI Studio se free key lo aur yahan paste karo. Ye phone par encrypted save hogi.",
+                    text = "Google AI Studio se free key lo aur yahan paste karo. Ye phone ke private app storage mein save hogi.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = LyraMuted
                 )
@@ -396,13 +466,18 @@ private fun ApiKeyDialog(onDismiss: () -> Unit, onSave: (String) -> Unit) {
                 OutlinedTextField(
                     value = key,
                     onValueChange = { key = it },
+                    modifier = Modifier.fillMaxWidth(),
                     singleLine = true,
-                    label = { Text("API key") }
+                    label = { Text("API key") },
+                    placeholder = { Text("AIza...") }
                 )
             }
         },
         confirmButton = {
-            TextButton(onClick = { if (key.isNotBlank()) onSave(key) }) {
+            TextButton(
+                onClick = { onSave(trimmedKey) },
+                enabled = trimmedKey.isNotEmpty()
+            ) {
                 Text("Save")
             }
         },
