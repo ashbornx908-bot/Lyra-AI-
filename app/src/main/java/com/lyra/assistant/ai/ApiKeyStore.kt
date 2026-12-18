@@ -5,23 +5,30 @@ import android.content.SharedPreferences
 
 class ApiKeyStore(context: Context) {
     private val prefs: SharedPreferences =
-        context.getSharedPreferences("lyra_prefs", Context.MODE_PRIVATE)
+        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
-    fun saveKey(apiKey: String) {
-        prefs.edit().putString(KEY_GEMINI, apiKey.trim()).apply()
+    fun saveKey(apiKey: String): Boolean {
+        val cleaned = apiKey.trim()
+        if (cleaned.isEmpty()) return false
+        return prefs.edit()
+            .putString(KEY_GEMINI, cleaned)
+            .commit()
     }
 
     fun getKey(): String {
-        return prefs.getString(KEY_GEMINI, "") ?: ""
+        return prefs.getString(KEY_GEMINI, "")?.trim().orEmpty()
     }
 
     fun hasKey(): Boolean = getKey().isNotBlank()
 
-    fun clearKey() {
-        prefs.edit().remove(KEY_GEMINI).apply()
+    fun clearKey(): Boolean {
+        return prefs.edit()
+            .remove(KEY_GEMINI)
+            .commit()
     }
 
     companion object {
+        private const val PREFS_NAME = "lyra_prefs"
         private const val KEY_GEMINI = "gemini_api_key"
     }
 }
