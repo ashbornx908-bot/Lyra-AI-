@@ -16,7 +16,7 @@ import kotlinx.coroutines.launch
 class LyraViewModel(application: Application) : AndroidViewModel(application) {
 
     private val keyStore = ApiKeyStore(application)
-    private val toolExecutor = LyraToolExecutor(application)
+    private val toolExecutor = LyraToolExecutor(application) { keyStore.getKey() }
 
     private val _state = MutableStateFlow(LyraState.IDLE)
     val state: StateFlow<LyraState> = _state.asStateFlow()
