@@ -28,6 +28,14 @@ object LyraTools {
                         required = listOf("contact", "message")
                     )
                 )
+                .put(
+                    function(
+                        name = "take_screenshot",
+                        description = "Take a screenshot of the current screen and save it to Pictures/Lyra.",
+                        properties = emptyMap(),
+                        required = emptyList()
+                    )
+                )
         )
     )
 
@@ -37,19 +45,22 @@ object LyraTools {
         properties: Map<String, String>,
         required: List<String>
     ): JSONObject {
-        val props = JSONObject()
-        properties.forEach { (key, desc) ->
-            props.put(key, JSONObject().put("type", "STRING").put("description", desc))
-        }
-        return JSONObject()
+        val declaration = JSONObject()
             .put("name", name)
             .put("description", description)
-            .put(
+        if (properties.isNotEmpty()) {
+            val props = JSONObject()
+            properties.forEach { (key, desc) ->
+                props.put(key, JSONObject().put("type", "STRING").put("description", desc))
+            }
+            declaration.put(
                 "parameters",
                 JSONObject()
                     .put("type", "OBJECT")
                     .put("properties", props)
                     .put("required", JSONArray(required))
             )
+        }
+        return declaration
     }
 }

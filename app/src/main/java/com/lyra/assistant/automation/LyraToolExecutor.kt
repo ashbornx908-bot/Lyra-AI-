@@ -7,14 +7,22 @@ import org.json.JSONObject
 
 class LyraToolExecutor(private val context: Context) : ToolExecutor {
 
-    override suspend fun execute(name: String, args: JSONObject): String = when (name) {
-        "open_app" -> openApp(args.optString("app_name"))
-        "send_whatsapp" -> WhatsAppSender.send(
-            context,
-            args.optString("contact"),
-            args.optString("message")
-        )
-        else -> "error: unknown tool $name"
+    private val sparks = SparkCounter(context)
+
+    override suspend fun execute(name: String, args: JSONObject): String {
+        if (name in COSTED_TOOLS && !sparks.tryUse()) {
+            return "error: aaj ke Sparks khatam ho gaye, kal phir try karna"
+        }
+        return when (name) {
+            "open_app" -> openApp(args.optString("app_name"))
+            "send_whatsapp" -> WhatsAppSender.send(
+                context,
+                args.optString("contact"),
+                args.optString("message")
+            )
+            "take_screenshot" -> ScreenshotTool.capture(context)
+            else -> "error: unknown tool $name"
+        }
     }
 
     private fun openApp(appName: String): String {
@@ -29,6 +37,8 @@ class LyraToolExecutor(private val context: Context) : ToolExecutor {
     }
 
     private companion object {
+        val COSTED_TOOLS = setOf("open_app", "send_whatsapp", "take_screenshot")
+
         val APP_PACKAGES = linkedMapOf(
             "whatsapp" to "com.whatsapp",
             "chatgpt" to "com.openai.chatgpt",

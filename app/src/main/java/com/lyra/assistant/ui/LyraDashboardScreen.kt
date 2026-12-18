@@ -1,7 +1,11 @@
 package com.lyra.assistant.ui
 
 import android.Manifest
+import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -53,16 +57,18 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import com.lyra.assistant.overlay.LyraOverlayService
 import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Locale
 
-enum class LyraState { IDLE, THINKING, LISTENING, SPEAKING }
+enum class LyraState { IDLE, THINKING, AUTOMATING, LISTENING, SPEAKING }
 
 fun LyraState.label(): String = when (this) {
     LyraState.IDLE -> "Hello, main yahin hoon"
     LyraState.THINKING -> "Soch rahi hai..."
+    LyraState.AUTOMATING -> "Kaam kar rahi hoon..."
     LyraState.LISTENING -> "Sun rahi hai..."
     LyraState.SPEAKING -> "Bol rahi hai..."
 }
@@ -73,17 +79,15 @@ fun LyraDashboardScreen(
     hasKey: Boolean,
     lastReply: String,
     notice: String?,
+    sparks: Int,
+    overlayRunning: Boolean,
     onStartListening: () -> Unit,
     onSendText: (String) -> Unit,
     onSaveApiKey: (String) -> Unit,
     onNoticeShown: () -> Unit
 ) {
     var input by remember { mutableStateOf("") }
-    var showKeyDialog by remember { mutableStateOf(!hasKey) }
-    var pendingSaveCheck by remember { mutableStateOf(false) }
-    var localNotice by remember { mutableStateOf<String?>(null) }
-    var localNoticeIsError by remember { mutableStateOf(false) }
-
+    var showSettings by remember { mutableStateOf(!hasKey) }
     val now = Calendar.getInstance()
     val context = LocalContext.current
 
@@ -93,57 +97,19 @@ fun LyraDashboardScreen(
         if (granted) onStartListening()
     }
 
-    // Open the API key dialog automatically if the key is missing or cleared.
-    LaunchedEffect(hasKey) {
-        if (!hasKey && !pendingSaveCheck) {
-            showKeyDialog = true
-        }
-    }
-
-    // Verify whether the save actually updated hasKey and show clear feedback.
-    LaunchedEffect(pendingSaveCheck, hasKey) {
-        if (!pendingSaveCheck) return@LaunchedEffect
-        if (hasKey) {
-            if (notice == null) {
-                localNotice = "API key saved successfully!"
-                localNoticeIsError = false
-            }
-            pendingSaveCheck = false
-        } else {
-            delay(350)
-            if (notice == null) {
-                localNotice = "API key save nahi ho payi. Dobara try karo."
-                localNoticeIsError = true
-                showKeyDialog = true
-            }
-            pendingSaveCheck = false
-        }
-    }
-
-    // Clear parent notices after 4 seconds (and hide fallback localNotice when parent sends one).
     LaunchedEffect(notice) {
         if (notice != null) {
-            localNotice = null
             delay(4000)
             onNoticeShown()
         }
     }
-
-    LaunchedEffect(localNotice) {
-        if (localNotice != null) {
-            delay(4000)
-            localNotice = null
-        }
-    }
-
-    val activeNotice = notice ?: localNotice
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(LyraBackground)
     ) {
-        TopBar(onMenuClick = { showKeyDialog = true })
+        TopBar(sparks = sparks, onMenuClick = { showSettings = true })
 
         Column(
             modifier = Modifier
@@ -161,22 +127,20 @@ fun LyraDashboardScreen(
             )
             AvatarPlaceholder()
             Spacer(Modifier.height(16.dp))
-            StatusPill(
-                label = if (hasKey) state.label() else "API key missing — tap menu to add"
-            )
+            StatusPill(state.label())
             Spacer(Modifier.height(16.dp))
-
-            if (activeNotice != null) {
-                NoticeBanner(
-                    text = activeNotice,
-                    isError = notice == null && localNoticeIsError
-                )
-                Spacer(Modifier.height(12.dp))
-            }
 
             if (lastReply.isNotBlank()) {
                 ReplyCard(lastReply)
                 Spacer(Modifier.height(16.dp))
+            }
+            if (notice != null) {
+                Text(
+                    text = notice,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = LyraCyan,
+                    modifier = Modifier.padding(bottom = 12.dp)
+                )
             }
 
             QuickActionRow()
@@ -208,18 +172,31 @@ fun LyraDashboardScreen(
         )
     }
 
-    if (showKeyDialog) {
-        ApiKeyDialog(
-            onDismiss = { showKeyDialog = false },
-            onSave = { rawKey ->
-                val cleaned = rawKey.trim()
-                if (cleaned.isNotEmpty()) {
-                    onSaveApiKey(cleaned)
-                    pendingSaveCheck = true
-                    showKeyDialog = false
-                }
-            }
+    if (showSettings) {
+        SettingsDialog(
+            overlayRunning = overlayRunning,
+            onDismiss = { showSettings = false },
+            onSaveKey = { key ->
+                onSaveApiKey(key)
+                showSettings = false
+            },
+            onToggleOverlay = { toggleOverlay(context, overlayRunning) }
         )
+    }
+}
+
+private fun toggleOverlay(context: Context, running: Boolean) {
+    if (!Settings.canDrawOverlays(context)) {
+        context.startActivity(
+            Intent(
+                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                Uri.parse("package:${context.packageName}")
+            )
+        )
+    } else if (running) {
+        LyraOverlayService.stop(context)
+    } else {
+        LyraOverlayService.start(context)
     }
 }
 
@@ -230,7 +207,7 @@ fun greetingFor(hour: Int): String = when {
 }
 
 @Composable
-private fun TopBar(onMenuClick: () -> Unit) {
+private fun TopBar(sparks: Int, onMenuClick: () -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -252,7 +229,7 @@ private fun TopBar(onMenuClick: () -> Unit) {
             IconButton(onClick = { }) {
                 Icon(Icons.Filled.Notifications, contentDescription = "Notifications", tint = LyraText)
             }
-            SparksBadge(count = 3)
+            SparksBadge(count = sparks)
         }
     }
 }
@@ -308,26 +285,6 @@ private fun StatusPill(label: String) {
             style = MaterialTheme.typography.labelLarge,
             color = LyraText,
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
-        )
-    }
-}
-
-@Composable
-private fun NoticeBanner(text: String, isError: Boolean) {
-    val borderColor = if (isError) MaterialTheme.colorScheme.error else LyraCyan
-    val textColor = if (isError) MaterialTheme.colorScheme.error else LyraCyan
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(12.dp),
-        color = LyraSurface,
-        border = BorderStroke(1.dp, borderColor.copy(alpha = 0.7f))
-    ) {
-        Text(
-            text = text,
-            style = MaterialTheme.typography.bodyMedium,
-            fontWeight = FontWeight.Medium,
-            color = textColor,
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
         )
     }
 }
@@ -448,17 +405,20 @@ private fun ChatInputBar(
 }
 
 @Composable
-private fun ApiKeyDialog(onDismiss: () -> Unit, onSave: (String) -> Unit) {
+private fun SettingsDialog(
+    overlayRunning: Boolean,
+    onDismiss: () -> Unit,
+    onSaveKey: (String) -> Unit,
+    onToggleOverlay: () -> Unit
+) {
     var key by remember { mutableStateOf("") }
-    val trimmedKey = key.trim()
-
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Gemini API key") },
+        title = { Text("Settings") },
         text = {
             Column {
                 Text(
-                    text = "Google AI Studio se free key lo aur yahan paste karo. Ye phone ke private app storage mein save hogi.",
+                    text = "Gemini API key Google AI Studio se lo aur yahan paste karo. Ye phone par encrypted save hogi.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = LyraMuted
                 )
@@ -466,24 +426,26 @@ private fun ApiKeyDialog(onDismiss: () -> Unit, onSave: (String) -> Unit) {
                 OutlinedTextField(
                     value = key,
                     onValueChange = { key = it },
-                    modifier = Modifier.fillMaxWidth(),
                     singleLine = true,
-                    label = { Text("API key") },
-                    placeholder = { Text("AIza...") }
+                    label = { Text("API key") }
                 )
+                Spacer(Modifier.height(12.dp))
+                OutlinedButton(onClick = onToggleOverlay, shape = RoundedCornerShape(50)) {
+                    Text(
+                        text = if (overlayRunning) "Floating avatar band karo" else "Floating avatar chalu karo",
+                        color = LyraText
+                    )
+                }
             }
         },
         confirmButton = {
-            TextButton(
-                onClick = { onSave(trimmedKey) },
-                enabled = trimmedKey.isNotEmpty()
-            ) {
-                Text("Save")
+            TextButton(onClick = { if (key.isNotBlank()) onSaveKey(key) }) {
+                Text("Save key")
             }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
-                Text("Cancel")
+                Text("Close")
             }
         }
     )
