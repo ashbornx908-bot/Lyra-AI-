@@ -1,5 +1,9 @@
 package com.lyra.assistant.ui
 
+import android.Manifest
+import android.content.pm.PackageManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -25,6 +29,7 @@ import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -33,7 +38,9 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -42,31 +49,59 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Locale
 
-enum class LyraState { IDLE, LISTENING, SPEAKING }
+enum class LyraState { IDLE, THINKING, LISTENING, SPEAKING }
 
 fun LyraState.label(): String = when (this) {
     LyraState.IDLE -> "Hello, main yahin hoon"
+    LyraState.THINKING -> "Soch rahi hai..."
     LyraState.LISTENING -> "Sun rahi hai..."
     LyraState.SPEAKING -> "Bol rahi hai..."
 }
 
 @Composable
-fun LyraDashboardScreen(state: LyraState = LyraState.IDLE) {
+fun LyraDashboardScreen(
+    state: LyraState,
+    hasKey: Boolean,
+    lastReply: String,
+    notice: String?,
+    onStartListening: () -> Unit,
+    onSendText: (String) -> Unit,
+    onSaveApiKey: (String) -> Unit,
+    onNoticeShown: () -> Unit
+) {
     var input by remember { mutableStateOf("") }
+    var showKeyDialog by remember { mutableStateOf(!hasKey) }
     val now = Calendar.getInstance()
+    val context = LocalContext.current
+
+    val micPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) onStartListening()
+    }
+
+    LaunchedEffect(notice) {
+        if (notice != null) {
+            delay(4000)
+            onNoticeShown()
+        }
+    }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(LyraBackground)
     ) {
-        TopBar()
+        TopBar(onMenuClick = { showKeyDialog = true })
 
         Column(
             modifier = Modifier
@@ -86,6 +121,20 @@ fun LyraDashboardScreen(state: LyraState = LyraState.IDLE) {
             Spacer(Modifier.height(16.dp))
             StatusPill(state.label())
             Spacer(Modifier.height(16.dp))
+
+            if (lastReply.isNotBlank()) {
+                ReplyCard(lastReply)
+                Spacer(Modifier.height(16.dp))
+            }
+            if (notice != null) {
+                Text(
+                    text = notice,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = LyraCyan,
+                    modifier = Modifier.padding(bottom = 12.dp)
+                )
+            }
+
             QuickActionRow()
             Spacer(Modifier.height(16.dp))
             InfoCardRow(now)
@@ -95,7 +144,33 @@ fun LyraDashboardScreen(state: LyraState = LyraState.IDLE) {
         ChatInputBar(
             value = input,
             onValueChange = { input = it },
-            onSend = { input = "" } // Sending to LyraBrain is wired in Stage 3.
+            onSend = {
+                if (input.isNotBlank()) {
+                    onSendText(input)
+                    input = ""
+                }
+            },
+            onMicClick = {
+                val granted = ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.RECORD_AUDIO
+                ) == PackageManager.PERMISSION_GRANTED
+                if (granted) {
+                    onStartListening()
+                } else {
+                    micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                }
+            }
+        )
+    }
+
+    if (showKeyDialog) {
+        ApiKeyDialog(
+            onDismiss = { showKeyDialog = false },
+            onSave = { key ->
+                onSaveApiKey(key)
+                showKeyDialog = false
+            }
         )
     }
 }
@@ -107,7 +182,7 @@ fun greetingFor(hour: Int): String = when {
 }
 
 @Composable
-private fun TopBar() {
+private fun TopBar(onMenuClick: () -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -116,8 +191,8 @@ private fun TopBar() {
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
-        IconButton(onClick = { }) {
-            Icon(Icons.Filled.Menu, contentDescription = "Menu", tint = LyraText)
+        IconButton(onClick = onMenuClick) {
+            Icon(Icons.Filled.Menu, contentDescription = "Settings", tint = LyraText)
         }
         Text(
             text = "Lyra",
@@ -190,6 +265,23 @@ private fun StatusPill(label: String) {
 }
 
 @Composable
+private fun ReplyCard(text: String) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        color = LyraSurface,
+        border = BorderStroke(1.dp, LyraPurple.copy(alpha = 0.4f))
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.bodyLarge,
+            color = LyraText,
+            modifier = Modifier.padding(14.dp)
+        )
+    }
+}
+
+@Composable
 private fun QuickActionRow() {
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -257,7 +349,8 @@ private fun InfoCard(title: String, value: String, subtitle: String, modifier: M
 private fun ChatInputBar(
     value: String,
     onValueChange: (String) -> Unit,
-    onSend: () -> Unit
+    onSend: () -> Unit,
+    onMicClick: () -> Unit
 ) {
     Row(
         modifier = Modifier
@@ -280,8 +373,43 @@ private fun ChatInputBar(
             }
         )
         Spacer(Modifier.width(8.dp))
-        FilledIconButton(onClick = { }) {
+        FilledIconButton(onClick = onMicClick) {
             Icon(Icons.Filled.Mic, contentDescription = "Voice input")
         }
     }
+}
+
+@Composable
+private fun ApiKeyDialog(onDismiss: () -> Unit, onSave: (String) -> Unit) {
+    var key by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Gemini API key") },
+        text = {
+            Column {
+                Text(
+                    text = "Google AI Studio se free key lo aur yahan paste karo. Ye phone par encrypted save hogi.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = LyraMuted
+                )
+                Spacer(Modifier.height(12.dp))
+                OutlinedTextField(
+                    value = key,
+                    onValueChange = { key = it },
+                    singleLine = true,
+                    label = { Text("API key") }
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { if (key.isNotBlank()) onSave(key) }) {
+                Text("Save")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        }
+    )
 }
