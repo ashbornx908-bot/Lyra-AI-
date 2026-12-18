@@ -15,11 +15,13 @@ class ApiKeyStore(context: Context) {
             .commit()
     }
 
-    fun getKey(): String {
-        return prefs.getString(KEY_GEMINI, "")?.trim().orEmpty()
+    fun getKey(): String? {
+        return prefs.getString(KEY_GEMINI, null)
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
     }
 
-    fun hasKey(): Boolean = getKey().isNotBlank()
+    fun hasKey(): Boolean = getKey() != null
 
     fun clearKey(): Boolean {
         return prefs.edit()
