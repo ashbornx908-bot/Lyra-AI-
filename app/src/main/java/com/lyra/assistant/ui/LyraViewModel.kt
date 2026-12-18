@@ -6,7 +6,7 @@ import androidx.lifecycle.viewModelScope
 import com.lyra.assistant.ai.ApiKeyStore
 import com.lyra.assistant.ai.GeminiClient
 import com.lyra.assistant.ai.LyraBrain
-import com.lyra.assistant.ai.LyraToolExecutor
+import com.lyra.assistant.automation.LyraToolExecutor
 import com.lyra.assistant.ai.VoiceManager
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
