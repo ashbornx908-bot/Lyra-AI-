@@ -278,6 +278,7 @@ fun greetingFor(hour: Int): String = when {
             }
         }
     }
+}
 
 @Composable
 private fun SparksBadge(count: Int) {
