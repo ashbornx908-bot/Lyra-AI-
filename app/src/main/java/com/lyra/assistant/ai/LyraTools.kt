@@ -3,10 +3,6 @@ package com.lyra.assistant.ai
 import org.json.JSONArray
 import org.json.JSONObject
 
-interface ToolExecutor {
-    suspend fun execute(name: String, args: JSONObject): String
-}
-
 object LyraTools {
     fun declarations(): JSONArray = JSONArray()
         .put(def("open_app", "Launch ANY installed app on the device by name or package.", JSONObject().put("app_name", prop("STRING", "App name or package.")), listOf("app_name")))
