@@ -254,6 +254,7 @@ fun greetingFor(hour: Int): String = when {
 }
 
 @Composable
+private fun TopBar(onMenuClick: () -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
