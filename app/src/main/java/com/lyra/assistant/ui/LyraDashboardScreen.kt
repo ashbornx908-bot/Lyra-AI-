@@ -10,6 +10,9 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
+import androidx.compose.ui.draw.blur
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.animation.core.*
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -321,15 +324,73 @@ private fun AvatarHero(state: LyraState) {
             .height(300.dp),
         contentAlignment = Alignment.CenterStart
     ) {
-        Image(
-            painter = painterResource(R.drawable.lyra_avatar),
-            contentDescription = "Lyra avatar",
+        val infiniteTransition = rememberInfiniteTransition(label = "lyra_alive")
+        val floatY by infiniteTransition.animateFloat(
+            initialValue = -8f,
+            targetValue = 8f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 2800, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "floatY"
+        )
+        val breatheScale by infiniteTransition.animateFloat(
+            initialValue = 1.0f,
+            targetValue = 1.045f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 2400, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "breatheScale"
+        )
+        val glowAlpha by infiniteTransition.animateFloat(
+            initialValue = 0.25f,
+            targetValue = 0.65f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 2200, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "glowAlpha"
+        )
+
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .fillMaxHeight(),
-            contentScale = ContentScale.Fit,
-            alignment = Alignment.Center
-        )
+            contentAlignment = Alignment.Center
+        ) {
+            // Dynamic glowing aura behind Lyra
+            Box(
+                modifier = Modifier
+                    .size(210.dp)
+                    .graphicsLayer {
+                        scaleX = breatheScale * 1.15f
+                        scaleY = breatheScale * 1.15f
+                        alpha = glowAlpha
+                    }
+                    .background(
+                        brush = Brush.radialGradient(
+                            colors = listOf(LyraCyan, LyraPurple.copy(alpha = 0.4f), androidx.compose.ui.graphics.Color.Transparent)
+                        ),
+                        shape = CircleShape
+                    )
+            )
+            // Breathing + floating character
+            Image(
+                painter = painterResource(R.drawable.lyra_avatar),
+                contentDescription = "Lyra avatar",
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .fillMaxHeight()
+                    .graphicsLayer {
+                        translationY = floatY
+                        scaleX = breatheScale
+                        scaleY = breatheScale
+                    },
+                contentScale = ContentScale.Fit,
+                alignment = Alignment.Center
+            )
+        }
     }
 }
 
