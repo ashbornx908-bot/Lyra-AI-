@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.provider.CalendarContract
 import android.provider.Telephony
 import android.telephony.SmsManager
 import androidx.core.content.ContextCompat
@@ -19,11 +20,16 @@ class LyraToolExecutor(private val context: Context) : ToolExecutor {
     override suspend fun execute(name: String, args: JSONObject): String = when (name) {
         "open_app" -> openApp(args.optString("app_name"))
         "open_website" -> openWebsite(args.optString("url"))
+        "web_search" -> webSearch(args.optString("query"))
+        "search_youtube" -> searchYouTube(args.optString("query"))
+        "send_email" -> sendEmail(args.optString("to"), args.optString("subject"), args.optString("body"))
+        "create_meeting" -> createMeeting(args.optString("title"), args.optString("description"), args.optString("location"), args.optInt("start_minutes_from_now", 60))
         "make_call" -> makeCall(args.optString("phone"))
         "send_sms" -> sendSms(args.optString("phone"), args.optString("message"))
         "read_recent_sms" -> readRecentSms(args.optInt("count", 5))
         "send_whatsapp" -> sendWhatsApp(args.optString("phone"), args.optString("message"))
-        "take_screenshot" -> "error: enable Lyra Accessibility Service to capture screenshots automatically"
+        "open_video_editor" -> openVideoEditor(args.optString("editor_name"))
+        "take_screenshot" -> takeScreenshot()
         else -> "error: unknown tool '$name'"
     }
 
@@ -57,6 +63,55 @@ class LyraToolExecutor(private val context: Context) : ToolExecutor {
             appContext.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(full)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             "opened website $full"
         }.getOrElse { "error: could not open website: ${it.message}" }
+    }
+
+    private fun webSearch(rawQuery: String): String {
+        val q = rawQuery.trim()
+        if (q.isEmpty()) return "error: search query missing"
+        return openWebsite("https://www.google.com/search?q=${URLEncoder.encode(q, "UTF-8")}")
+    }
+
+    private fun searchYouTube(rawQuery: String): String {
+        val q = rawQuery.trim()
+        if (q.isEmpty()) return openApp("YouTube")
+        val url = "https://www.youtube.com/results?search_query=${URLEncoder.encode(q, "UTF-8")}"
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).setPackage("com.google.android.youtube").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        return runCatching { appContext.startActivity(intent); "searching YouTube for $q" }
+            .getOrElse { openWebsite(url) }
+    }
+
+    private fun sendEmail(to: String, subject: String, body: String): String {
+        val addr = to.trim()
+        if (addr.isEmpty()) return "error: recipient email missing"
+        val intent = Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:")).apply {
+            putExtra(Intent.EXTRA_EMAIL, arrayOf(addr))
+            if (subject.isNotBlank()) putExtra(Intent.EXTRA_SUBJECT, subject.trim())
+            if (body.isNotBlank()) putExtra(Intent.EXTRA_TEXT, body.trim())
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return runCatching {
+            appContext.startActivity(intent)
+            "opened email draft to $addr"
+        }.getOrElse { "error: no email app found: ${it.message}" }
+    }
+
+    private fun createMeeting(title: String, description: String, location: String, startMins: Int): String {
+        val t = title.trim()
+        if (t.isEmpty()) return "error: meeting title missing"
+        val startMs = System.currentTimeMillis() + startMins.coerceAtLeast(1) * 60_000L
+        val endMs = startMs + 30 * 60_000L
+        val intent = Intent(Intent.ACTION_INSERT, CalendarContract.Events.CONTENT_URI).apply {
+            putExtra(CalendarContract.Events.TITLE, t)
+            if (description.isNotBlank()) putExtra(CalendarContract.Events.DESCRIPTION, description.trim())
+            if (location.isNotBlank()) putExtra(CalendarContract.Events.EVENT_LOCATION, location.trim())
+            putExtra(CalendarContract.EXTRA_EVENT_BEGIN_TIME, startMs)
+            putExtra(CalendarContract.EXTRA_EVENT_END_TIME, endMs)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return runCatching {
+            appContext.startActivity(intent)
+            "opened calendar meeting '$t'"
+        }.getOrElse { "error: could not open calendar: ${it.message}" }
     }
 
     private fun makeCall(rawPhone: String): String {
@@ -115,5 +170,27 @@ class LyraToolExecutor(private val context: Context) : ToolExecutor {
             appContext.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).setPackage("com.whatsapp").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             "opened WhatsApp chat for $digits"
         }.getOrElse { openWebsite(url) }
+    }
+
+    private fun openVideoEditor(preferred: String): String {
+        val wanted = preferred.trim()
+        if (wanted.isNotEmpty()) {
+            val res = openApp(wanted)
+            if (!res.startsWith("error:")) return res
+        }
+        val candidates = listOf("CapCut", "VN", "InShot", "KineMaster", "YouTube Create", "Filmora", "Alight Motion")
+        for (name in candidates) {
+            val res = openApp(name)
+            if (!res.startsWith("error:")) return res
+        }
+        return "error: no video editor app found (install CapCut, VN, or InShot)"
+    }
+
+    private fun takeScreenshot(): String {
+        return if (LyraAccessibilityService.captureScreenshot()) {
+            "screenshot captured"
+        } else {
+            "error: enable Lyra in Settings -> Accessibility to take screenshots"
+        }
     }
 }

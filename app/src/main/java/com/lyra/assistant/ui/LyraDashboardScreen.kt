@@ -194,6 +194,24 @@ fun LyraDashboardScreen(
             }
 
             QuickActionRow()
+            Spacer(Modifier.height(10.dp))
+            OutlinedButton(
+                onClick = {
+                    if (Settings.canDrawOverlays(context)) {
+                        LyraOverlayService.start(context)
+                    } else {
+                        context.startActivity(
+                            Intent(
+                                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                Uri.parse("package:${context.packageName}")
+                            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        )
+                    }
+                },
+                shape = RoundedCornerShape(50)
+            ) {
+                Text(text = "✨ Launch Live Orb", color = LyraCyan)
+            }
             Spacer(Modifier.height(16.dp))
             InfoCardRow(now)
             Spacer(Modifier.height(16.dp))
