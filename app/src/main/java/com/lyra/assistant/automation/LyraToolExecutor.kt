@@ -2,6 +2,9 @@ package com.lyra.assistant.automation
 
 import android.content.Context
 import android.content.Intent
+import android.provider.Telephony
+import android.telephony.SmsManager
+import android.net.Uri
 import com.lyra.assistant.ai.GeminiClient
 import com.lyra.assistant.ai.PromptExpander
 import com.lyra.assistant.ai.ToolExecutor
@@ -24,6 +27,10 @@ class LyraToolExecutor(
             )
             "take_screenshot" -> ScreenshotTool.capture(context)
             "generate_in_chatgpt" -> generateInChatGpt(args.optString("topic"))
+            "open_website" -> openWebsite(args.optString("url"))
+            "make_call" -> makeCall(args.optString("phone"))
+            "send_sms" -> sendSms(args.optString("phone"), args.optString("message"))
+            "read_recent_sms" -> readRecentSms(args.optInt("count", 5))
             else -> "error: unknown tool $name"
         }
     }
@@ -73,5 +80,80 @@ class LyraToolExecutor(
             "maps" to "com.google.android.apps.maps",
             "settings" to "com.android.settings"
         )
+    }
+
+    private fun openWebsite(rawUrl: String): String {
+        if (rawUrl.isBlank()) return "error: url is missing"
+        val url = if (rawUrl.startsWith("http://") || rawUrl.startsWith("https://")) rawUrl else "https://$rawUrl"
+        return try {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+            "opened website $url"
+        } catch (e: Exception) {
+            "error opening website: ${e.message}"
+        }
+    }
+
+    private fun makeCall(phone: String): String {
+        if (phone.isBlank()) return "error: phone number is missing"
+        return try {
+            val intent = Intent(Intent.ACTION_CALL, Uri.parse("tel:$phone")).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+            "calling $phone"
+        } catch (e: SecurityException) {
+            val dialIntent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:$phone")).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(dialIntent)
+            "opened dialer for $phone (grant Phone permission for direct calling)"
+        } catch (e: Exception) {
+            "error making call: ${e.message}"
+        }
+    }
+
+    private fun sendSms(phone: String, message: String): String {
+        if (phone.isBlank() || message.isBlank()) return "error: phone or message is missing"
+        return try {
+            @Suppress("DEPRECATION")
+            val smsManager = SmsManager.getDefault()
+            smsManager.sendTextMessage(phone, null, message, null, null)
+            "sms sent to $phone"
+        } catch (e: SecurityException) {
+            "error: grant SMS permission to Lyra in Settings"
+        } catch (e: Exception) {
+            "error sending sms: ${e.message}"
+        }
+    }
+
+    private fun readRecentSms(count: Int): String {
+        return try {
+            val limit = count.coerceIn(1, 10)
+            val cursor = context.contentResolver.query(
+                Telephony.Sms.Inbox.CONTENT_URI,
+                arrayOf(Telephony.Sms.ADDRESS, Telephony.Sms.BODY),
+                null,
+                null,
+                "${Telephony.Sms.DATE} DESC"
+            ) ?: return "no sms found"
+            val result = StringBuilder()
+            cursor.use {
+                var i = 0
+                while (it.moveToNext() && i < limit) {
+                    val sender = it.getString(0) ?: "unknown"
+                    val body = it.getString(1) ?: ""
+                    result.append("$sender: $body\n")
+                    i++
+                }
+            }
+            if (result.isEmpty()) "no recent sms" else result.toString().trim()
+        } catch (e: SecurityException) {
+            "error: grant SMS permission to Lyra in Settings"
+        } catch (e: Exception) {
+            "error reading sms: ${e.message}"
+        }
     }
 }
