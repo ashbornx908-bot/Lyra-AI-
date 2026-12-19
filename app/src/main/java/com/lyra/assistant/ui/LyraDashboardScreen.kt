@@ -148,7 +148,6 @@ fun LyraDashboardScreen(
             .background(LyraBackground)
             .drawBehind { drawGrid() }
     ) {
-        TopBar(sparks = sparks, onMenuClick = { showSettings = true })
 
         Column(
             modifier = Modifier
