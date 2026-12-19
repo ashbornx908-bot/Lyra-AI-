@@ -182,6 +182,12 @@ fun LyraDashboardScreen(
                     color = LyraCyan,
                     modifier = Modifier.padding(bottom = 8.dp)
                 )
+            Spacer(Modifier.height(12.dp))
+            LiveOrb(
+                state = state,
+                size = 210.dp,
+                modifier = Modifier.align(Alignment.CenterHorizontally)
+            )
             }
 
             QuickActionRow()
@@ -319,17 +325,10 @@ private fun AvatarHero(state: LyraState) {
             painter = painterResource(R.drawable.lyra_avatar),
             contentDescription = "Lyra avatar",
             modifier = Modifier
-                .fillMaxWidth(0.62f)
+                .fillMaxWidth()
                 .fillMaxHeight(),
             contentScale = ContentScale.Fit,
-            alignment = Alignment.CenterStart
-        )
-        LiveOrb(
-            state = state,
-            size = 210.dp,
-            modifier = Modifier
-                .align(Alignment.CenterEnd)
-                .padding(end = 4.dp)
+            alignment = Alignment.Center
         )
     }
 }
