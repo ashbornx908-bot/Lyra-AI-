@@ -326,8 +326,8 @@ private fun AvatarHero(state: LyraState) {
     ) {
         val infiniteTransition = rememberInfiniteTransition(label = "lyra_alive")
         val floatY by infiniteTransition.animateFloat(
-            initialValue = -8f,
-            targetValue = 8f,
+            initialValue = -10f,
+            targetValue = 10f,
             animationSpec = infiniteRepeatable(
                 animation = tween(durationMillis = 2800, easing = FastOutSlowInEasing),
                 repeatMode = RepeatMode.Reverse
@@ -336,7 +336,7 @@ private fun AvatarHero(state: LyraState) {
         )
         val breatheScale by infiniteTransition.animateFloat(
             initialValue = 1.0f,
-            targetValue = 1.045f,
+            targetValue = 1.09f,
             animationSpec = infiniteRepeatable(
                 animation = tween(durationMillis = 2400, easing = FastOutSlowInEasing),
                 repeatMode = RepeatMode.Reverse
@@ -344,8 +344,8 @@ private fun AvatarHero(state: LyraState) {
             label = "breatheScale"
         )
         val glowAlpha by infiniteTransition.animateFloat(
-            initialValue = 0.25f,
-            targetValue = 0.65f,
+            initialValue = 0.45f,
+            targetValue = 0.95f,
             animationSpec = infiniteRepeatable(
                 animation = tween(durationMillis = 2200, easing = FastOutSlowInEasing),
                 repeatMode = RepeatMode.Reverse
@@ -362,7 +362,7 @@ private fun AvatarHero(state: LyraState) {
             // Dynamic glowing aura behind Lyra
             Box(
                 modifier = Modifier
-                    .size(210.dp)
+                    .size(260.dp)
                     .graphicsLayer {
                         scaleX = breatheScale * 1.15f
                         scaleY = breatheScale * 1.15f
