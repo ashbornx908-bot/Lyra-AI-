@@ -276,10 +276,8 @@ fun greetingFor(hour: Int): String = when {
             IconButton(onClick = { }) {
                 Icon(Icons.Filled.Notifications, contentDescription = "Notifications", tint = LyraText)
             }
-            SparksBadge(count = sparks)
         }
     }
-}
 
 @Composable
 private fun SparksBadge(count: Int) {
