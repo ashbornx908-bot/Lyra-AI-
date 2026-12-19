@@ -15,8 +15,12 @@ object LyraTools {
 
     private fun prop(type: String, desc: String) = JSONObject().put("type", type).put("description", desc)
     private fun def(name: String, desc: String, props: JSONObject, req: List<String>): JSONObject {
-        val p = JSONObject().put("type", "OBJECT").put("properties", props)
-        if (req.isNotEmpty()) p.put("required", JSONArray(req))
-        return JSONObject().put("name", name).put("description", desc).put("parameters", p)
+        val obj = JSONObject().put("name", name).put("description", desc)
+        if (props.length() > 0) {
+            val p = JSONObject().put("type", "OBJECT").put("properties", props)
+            if (req.isNotEmpty()) p.put("required", JSONArray(req))
+            obj.put("parameters", p)
+        }
+        return obj
     }
 }

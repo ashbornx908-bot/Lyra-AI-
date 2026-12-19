@@ -41,7 +41,7 @@ class GeminiClient(private val apiKey: String) {
                     JSONObject().put("maxOutputTokens", 400).put("temperature", 0.8)
                 )
 
-            if (withTools) body.put("tools", LyraTools.declarations())
+            if (withTools) body.put("tools", JSONArray().put(JSONObject().put("functionDeclarations", LyraTools.declarations())))
             val url = URL("https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent")
             val conn = (url.openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
