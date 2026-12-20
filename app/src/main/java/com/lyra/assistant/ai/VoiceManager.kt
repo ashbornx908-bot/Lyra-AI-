@@ -126,10 +126,15 @@ class VoiceManager(
     }
 
     private fun cleanForTts(raw: String): String {
-        return raw
-            .replace(Regex("\\[[A-Z_]+\\]"), "")
-            .replace(Regex("[\\p{So}\\p{Cn}]+"), "")
-            .replace(Regex("\\s+"), " ")
-            .trim()
+        val noTags = raw.replace(Regex("""\[[A-Z_]+\]"""), "")
+        val sb = StringBuilder()
+        for (ch in noTags) {
+            val type = Character.getType(ch)
+            if (type != Character.OTHER_SYMBOL.toInt() && type != Character.SURROGATE.toInt()) {
+                sb.append(ch)
+            }
+        }
+        val cleaned = sb.toString().replace(Regex("""\s+"""), " ").trim()
+        return if (cleaned.isNotEmpty()) cleaned else noTags.trim()
     }
 }
