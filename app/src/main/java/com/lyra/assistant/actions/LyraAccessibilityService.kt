@@ -54,7 +54,7 @@ class LyraAccessibilityService : AccessibilityService() {
             }
         }
         walk(root)
-        return if (items.isEmpty()) "(no readable elements)" else items.joinToString("\\n")
+        return if (items.isEmpty()) "(no readable elements)" else items.joinToString("\n")
     }
 
     fun clickByText(target: String): Boolean {
