@@ -19,6 +19,11 @@ import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
+import com.lyra.assistant.actions.PhoneActions
+import android.speech.SpeechRecognizer
+import android.speech.RecognizerIntent
+import android.speech.RecognitionListener
+import android.os.Bundle
 import android.view.animation.LinearInterpolator
 import android.widget.Toast
 import androidx.core.app.NotificationCompat
@@ -38,6 +43,7 @@ class LyraOverlayService : Service() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var windowManager: WindowManager? = null
+    private var speechRecognizer: SpeechRecognizer? = null
     private var orbView: FloatingLiveOrbView? = null
     private var glowView: NeonEdgeGlowView? = null
 
@@ -183,18 +189,12 @@ class LyraOverlayService : Service() {
                             stopSelf()
                         }
                         !moved -> {
-                            val next = if (LyraOverlayBus.state.value == LyraState.LISTENING) {
-                                LyraState.IDLE
-                            } else {
-                                LyraState.LISTENING
-                            }
-                            LyraOverlayBus.state.value = next
-                            val launch = Intent(this, MainActivity::class.java).apply {
-                                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
-                                putExtra(EXTRA_TOGGLE_LISTEN, next == LyraState.LISTENING)
-                            }
-                            startActivity(launch)
+                        if (LyraOverlayBus.state.value == LyraState.LISTENING) {
+                            stopOverlayListening()
+                        } else {
+                            startOverlayListening()
                         }
+                    }
                     }
                     true
                 }
@@ -252,6 +252,60 @@ class LyraOverlayService : Service() {
         } else {
             startForeground(NOTIFICATION_ID, notification)
         }
+    }
+
+
+    private fun startOverlayListening() {
+        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
+            Toast.makeText(this, "Speech recognition available nahi hai", Toast.LENGTH_SHORT).show()
+            return
+        }
+        speechRecognizer?.destroy()
+        speechRecognizer = SpeechRecognizer.createSpeechRecognizer(this).apply {
+            setRecognitionListener(object : RecognitionListener {
+                override fun onReadyForSpeech(params: Bundle?) {
+                    LyraOverlayBus.state.value = LyraState.LISTENING
+                }
+                override fun onBeginningOfSpeech() {}
+                override fun onRmsChanged(rmsdB: Float) {}
+                override fun onBufferReceived(buffer: ByteArray?) {}
+                override fun onEndOfSpeech() {}
+                override fun onError(error: Int) {
+                    LyraOverlayBus.state.value = LyraState.IDLE
+                    Toast.makeText(this@LyraOverlayService, "Sun nahi paayi ($error), dubara tap karo", Toast.LENGTH_SHORT).show()
+                }
+                override fun onResults(results: Bundle?) {
+                    LyraOverlayBus.state.value = LyraState.IDLE
+                    val spoken = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.trim()
+                    if (!spoken.isNullOrEmpty()) {
+                        val actionResult = PhoneActions.tryExecute(this@LyraOverlayService, spoken)
+                        if (actionResult != null) {
+                            Toast.makeText(this@LyraOverlayService, actionResult, Toast.LENGTH_SHORT).show()
+                        } else {
+                            val launch = Intent(this@LyraOverlayService, MainActivity::class.java).apply {
+                                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+                                putExtra("extra_voice_text", spoken)
+                            }
+                            startActivity(launch)
+                        }
+                    }
+                }
+                override fun onPartialResults(partialResults: Bundle?) {}
+                override fun onEvent(eventType: Int, params: Bundle?) {}
+            })
+        }
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-IN")
+            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+        }
+        LyraOverlayBus.state.value = LyraState.LISTENING
+        speechRecognizer?.startListening(intent)
+    }
+
+    private fun stopOverlayListening() {
+        runCatching { speechRecognizer?.stopListening() }
+        LyraOverlayBus.state.value = LyraState.IDLE
     }
 
     companion object {
