@@ -49,7 +49,7 @@ class VoiceManager(
         } else null
 
     init {
-        if (externalSynthesizer == null) {
+        if (true) {
             tts = TextToSpeech(appContext) { status ->
                 if (status == TextToSpeech.SUCCESS) {
                     val engine = tts ?: return@TextToSpeech
@@ -111,7 +111,12 @@ class VoiceManager(
     }
 
     fun speak(text: String) {
-        externalSynthesizer?.let { it.speak(cleanForTts(text), onSpeakingDone); return }
+        externalSynthesizer?.let {
+            try {
+                it.speak(cleanForTts(text), onSpeakingDone)
+                return
+            } catch (_: Exception) {}
+        }
         val engine = tts
         if (!ttsReady || engine == null) { onSpeakingDone(); return }
         engine.speak(cleanForTts(text), TextToSpeech.QUEUE_FLUSH, null, "lyra-${System.nanoTime()}")
