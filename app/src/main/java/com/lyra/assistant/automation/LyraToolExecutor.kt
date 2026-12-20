@@ -37,6 +37,8 @@ class LyraToolExecutor(
             "scroll_screen" -> LyraAccessibilityService.instance?.scrollScreen(args.optString("direction", "down")) ?: "error: Accessibility Service is not active"
             "press_back" -> if (LyraAccessibilityService.instance?.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK) == true) "ok: pressed back" else "error: failed"
             "press_home" -> if (LyraAccessibilityService.instance?.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_HOME) == true) "ok: pressed home" else "error: failed"
+            "answer_call" -> com.lyra.assistant.calls.CallManager.answerCall(context)
+            "end_call" -> com.lyra.assistant.calls.CallManager.endCall(context)
             else -> "error: unknown tool $name"
         }
     }

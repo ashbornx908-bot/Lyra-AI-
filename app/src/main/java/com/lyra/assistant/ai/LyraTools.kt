@@ -25,6 +25,8 @@ object LyraTools {
             .put(def("scroll_screen", "Scroll the current app or website screen up or down.", JSONObject().put("direction", prop("STRING", "up or down")), listOf("direction")))
             .put(def("press_back", "Press the Android Back button.", JSONObject(), emptyList()))
             .put(def("press_home", "Press the Android Home button.", JSONObject(), emptyList()))
+            .put(def("answer_call", "Answer an incoming ringing phone call.", JSONObject(), emptyList()))
+            .put(def("end_call", "Reject or end the current phone call.", JSONObject(), emptyList()))
 
     private fun prop(type: String, desc: String) = JSONObject().put("type", type).put("description", desc)
     private fun def(name: String, desc: String, props: JSONObject, req: List<String>): JSONObject {
