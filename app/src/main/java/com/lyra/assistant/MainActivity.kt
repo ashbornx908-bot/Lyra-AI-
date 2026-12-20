@@ -35,9 +35,9 @@ class MainActivity : ComponentActivity() {
             if (hasMic) {
                 val wakeIntent = android.content.Intent(this, com.lyra.assistant.voice.WakeWordService::class.java)
                 if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
-                    startForegroundService(wakeIntent)
+                    // startForegroundService(wakeIntent) // Paused to stop beep loop
                 } else {
-                    startService(wakeIntent)
+                    // startService(wakeIntent) // Paused to stop beep loop
                 }
             }
         } catch (_: Exception) {}

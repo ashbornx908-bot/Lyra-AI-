@@ -114,7 +114,7 @@ class VoiceManager(
         externalSynthesizer?.let { it.speak(cleanForTts(text), onSpeakingDone); return }
         val engine = tts
         if (!ttsReady || engine == null) { onSpeakingDone(); return }
-        engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, "lyra-${System.nanoTime()}")
+        engine.speak(cleanForTts(text), TextToSpeech.QUEUE_FLUSH, null, "lyra-${System.nanoTime()}")
     }
 
     fun release() {
@@ -127,8 +127,11 @@ class VoiceManager(
 
     private fun cleanForTts(raw: String): String {
         return raw
-            .replace(Regex("\\[[A-Z_]+\\]"), "")
-            .replace(Regex("[\\p{So}\\p{Cn}\\uD83C-\\uDBFF\\uDC00-\\uDFFF]+"), "")
+            .replace(Regex("\[[A-Z_]+\]"), "")
+            .replace(Regex("[\p{So}\p{Cn}]+"), "")
+            .replace(Regex("\s+"), " ")
+            .trim()
+    }\\p{Cn}\\uD83C-\\uDBFF\\uDC00-\\uDFFF]+"), "")
             .replace(Regex("\\s+"), " ")
             .trim()
     }
