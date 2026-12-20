@@ -29,11 +29,16 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
 
         try {
-            val wakeIntent = android.content.Intent(this, com.lyra.assistant.voice.WakeWordService::class.java)
-            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
-                startForegroundService(wakeIntent)
-            } else {
-                startService(wakeIntent)
+            val hasMic = androidx.core.content.ContextCompat.checkSelfPermission(
+                this, android.Manifest.permission.RECORD_AUDIO
+            ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+            if (hasMic) {
+                val wakeIntent = android.content.Intent(this, com.lyra.assistant.voice.WakeWordService::class.java)
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+                    startForegroundService(wakeIntent)
+                } else {
+                    startService(wakeIntent)
+                }
             }
         } catch (_: Exception) {}
         setContent {
