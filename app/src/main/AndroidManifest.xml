@@ -72,5 +72,10 @@
                 android:name="android.accessibilityservice"
                 android:resource="@xml/lyra_accessibility_config" />
         </service>
+            <service
+            android:name=".voice.WakeWordService"
+            android:enabled="true"
+            android:exported="false"
+            android:foregroundServiceType="microphone" />
     </application>
 </manifest>
