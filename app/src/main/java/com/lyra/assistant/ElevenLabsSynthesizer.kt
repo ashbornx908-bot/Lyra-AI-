@@ -19,7 +19,7 @@ import java.net.URL
 class ElevenLabsSynthesizer(private val context: Context) : SpeechSynthesizer {
 
     companion object {
-        const val DEFAULT_VOICE_ID = "RABOvaPec1ymXz02oDQi" // Anika
+        const val DEFAULT_VOICE_ID = "ZSmsjFGHDeq7I5MQEsJs" // Anika
         private const val MODEL_ID = "eleven_multilingual_v2"
     }
 
