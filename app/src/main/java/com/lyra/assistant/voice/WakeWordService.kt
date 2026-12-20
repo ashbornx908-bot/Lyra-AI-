@@ -64,7 +64,13 @@ class WakeWordService : Service() {
                             val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                             val heard = matches?.joinToString(" ")?.lowercase(Locale.getDefault()) ?: ""
                             if (heard.contains("hey lyra") || heard.contains("hi lyra") || heard == "lyra") {
-                                onWakeWordDetected?.invoke()
+                                if (onWakeWordDetected != null) {
+                onWakeWordDetected?.invoke()
+            } else {
+                try {
+                    com.lyra.assistant.overlay.LyraOverlayService.start(this@WakeWordService)
+                } catch (_: Exception) {}
+            }
                             }
                             handler.postDelayed({ startListeningLoop() }, 400)
                         }
