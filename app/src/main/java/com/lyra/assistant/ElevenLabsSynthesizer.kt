@@ -29,7 +29,7 @@ class ElevenLabsSynthesizer(private val context: Context) : SpeechSynthesizer {
     override fun speak(text: String, onDone: () -> Unit) {
         val prefs = context.getSharedPreferences("lyra_prefs", Context.MODE_PRIVATE)
         val apiKey = prefs.getString("elevenlabs_api_key", "") ?: ""
-        val voiceId = prefs.getString("elevenlabs_voice_id", DEFAULT_VOICE_ID) ?: DEFAULT_VOICE_ID
+        val voiceId = DEFAULT_VOICE_ID
 
         if (apiKey.isBlank()) {
             Toast.makeText(context, "ElevenLabs API key missing in app settings!", Toast.LENGTH_LONG).show()
