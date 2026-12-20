@@ -1,6 +1,7 @@
 package com.lyra.assistant
 
 import android.content.Context
+import android.media.AudioAttributes
 import android.media.MediaPlayer
 import android.widget.Toast
 import com.lyra.assistant.ai.SpeechSynthesizer
@@ -68,9 +69,25 @@ class ElevenLabsSynthesizer(private val context: Context) : SpeechSynthesizer {
                         }
                     }
                     withContext(Dispatchers.Main) {
+                        if (tempFile.length() < 100L) {
+                            Toast.makeText(context, "ElevenLabs returned empty audio (${tempFile.length()} bytes)", Toast.LENGTH_LONG).show()
+                            onDone()
+                            return@withContext
+                        }
                         mediaPlayer?.release()
                         mediaPlayer = MediaPlayer().apply {
+                            setAudioAttributes(
+                                AudioAttributes.Builder()
+                                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                                    .build()
+                            )
                             setDataSource(tempFile.absolutePath)
+                            setOnErrorListener { _, what, extra ->
+                                Toast.makeText(context, "MediaPlayer error: $what/$extra", Toast.LENGTH_LONG).show()
+                                onDone()
+                                true
+                            }
                             setOnCompletionListener { onDone() }
                             prepare()
                             start()
