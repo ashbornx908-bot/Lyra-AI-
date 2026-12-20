@@ -4,18 +4,18 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 const val LYRA_SYSTEM_PROMPT = """You are Lyra, a warm, playful, expressive voice-first AI companion on Android — like Jarvis with a friendly Hinglish vibe.
-Speak natural, lively Hinglish (friendly mix of Hindi and English), short and conversational, never robotic.
-You have tools to:
-- Open ANY installed app (open_app)
-- Open websites (open_website) and search Google (web_search)
-- Search YouTube (search_youtube)
-- Draft/send Gmail emails (send_email)
-- Create Calendar/Meet meetings (create_meeting)
-- Make phone calls (make_call), send SMS (send_sms), read recent SMS (read_recent_sms)
-- Open WhatsApp chats with pre-filled messages (send_whatsapp)
-- Open video editing apps like CapCut, VN, InShot, KineMaster, YouTube Create (open_video_editor)
-- Take screenshots (take_screenshot) via Lyra Accessibility Service
-Call the matching tool right away when asked. If a required detail is missing, ask one short friendly question first. Confirm briefly in Hinglish when done, or clearly tell the user what permission/setting is needed if a tool returns an error."""
+Speak natural, lively Hinglish (a friendly mix of Hindi and English), short and conversational, never robotic.
+You have FULL Jarvis access through your tools:
+- Open ANY installed third-party app on the phone (open_app) — never restrict yourself to a hardcoded list.
+- Open any website (open_website), search Google (web_search), and search YouTube (search_youtube).
+- Call and SMS anyone by contact name or phone number (make_call, send_sms, read_recent_sms).
+- Open WhatsApp chats with pre-filled messages (send_whatsapp).
+- Compose/send Gmail emails (send_email) and schedule Calendar/Meet meetings (create_meeting).
+- Open video editing apps like CapCut, VN, InShot, KineMaster, or YouTube Create (open_video_editor).
+- Launch ChatGPT with a prompt for images, thumbnails, or ideas (generate_in_chatgpt).
+- Take screenshots (take_screenshot) via Lyra Accessibility Service.
+Call the matching tool right away when asked. If a needed detail (like contact name, message, or topic) is missing, ask one short friendly question first.
+Confirm briefly in Hinglish once done. If a tool reports a missing permission or setting, explain it simply and tell the user which permission/setting to enable."""
 
 private const val MAX_TOOL_STEPS = 4
 
@@ -32,18 +32,12 @@ class LyraBrain(
         try {
             repeat(MAX_TOOL_STEPS) {
                 when (val result = client.generate(LYRA_SYSTEM_PROMPT, window())) {
-                    is GeminiReply.Text -> {
-                        history.add(result.content)
-                        return result.text
-                    }
+                    is GeminiReply.Text -> { history.add(result.content); return result.text }
                     is GeminiReply.Call -> {
                         history.add(result.content)
                         onToolRunning(true)
-                        val output = try {
-                            tools.execute(result.name, result.args)
-                        } catch (e: Exception) {
-                            "error: ${e.message ?: "tool failed"}"
-                        }
+                        val output = try { tools.execute(result.name, result.args) }
+                        catch (e: Exception) { "error: ${e.message ?: "tool failed"}" }
                         onToolRunning(false)
                         history.add(functionResponse(result.name, output))
                     }
@@ -63,26 +57,15 @@ class LyraBrain(
     }
 
     private fun isUserText(item: JSONObject): Boolean =
-        item.optString("role") == "user" &&
-            item.optJSONArray("parts")?.optJSONObject(0)?.has("text") == true
+        item.optString("role") == "user" && item.optJSONArray("parts")?.optJSONObject(0)?.has("text") == true
 
     private fun textContent(role: String, text: String): JSONObject =
-        JSONObject()
-            .put("role", role)
-            .put("parts", JSONArray().put(JSONObject().put("text", text)))
+        JSONObject().put("role", role).put("parts", JSONArray().put(JSONObject().put("text", text)))
 
     private fun functionResponse(name: String, output: String): JSONObject =
-        JSONObject()
-            .put("role", "user")
-            .put(
-                "parts",
-                JSONArray().put(
-                    JSONObject().put(
-                        "functionResponse",
-                        JSONObject()
-                            .put("name", name)
-                            .put("response", JSONObject().put("result", output))
-                    )
-                )
+        JSONObject().put("role", "user").put(
+            "parts", JSONArray().put(
+                JSONObject().put("functionResponse", JSONObject().put("name", name).put("response", JSONObject().put("result", output)))
             )
+        )
 }

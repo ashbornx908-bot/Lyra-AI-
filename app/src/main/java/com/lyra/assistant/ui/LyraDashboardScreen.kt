@@ -4,94 +4,41 @@ import android.Manifest
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.provider.Settings
+import android.widget.VideoView
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Image
-import androidx.compose.ui.draw.blur
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.animation.core.*
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
-import androidx.compose.material.icons.filled.AttachFile
-import androidx.compose.material.icons.filled.AutoAwesome
-import androidx.compose.material.icons.filled.CalendarToday
-import androidx.compose.material.icons.filled.CameraAlt
-import androidx.compose.material.icons.filled.ChatBubbleOutline
-import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.Favorite
-import androidx.compose.material.icons.filled.GraphicEq
-import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.Menu
-import androidx.compose.material.icons.filled.Mic
-import androidx.compose.material.icons.filled.MenuBook
-import androidx.compose.material.icons.filled.MusicNote
-import androidx.compose.material.icons.filled.Notifications
-import androidx.compose.material.icons.filled.WbCloudy
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.TextField
-import androidx.compose.material3.TextFieldDefaults
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import com.lyra.assistant.R
-import android.graphics.BitmapFactory
-import androidx.compose.material.icons.filled.Share
-import androidx.compose.runtime.produceState
-import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.asImageBitmap
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import com.lyra.assistant.overlay.LyraOverlayService
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Locale
@@ -121,42 +68,54 @@ fun LyraDashboardScreen(
 ) {
     var input by remember { mutableStateOf("") }
     var showSettings by remember { mutableStateOf(!hasKey) }
+    var pendingOrbStart by remember { mutableStateOf(false) }
     val now = Calendar.getInstance()
     val context = LocalContext.current
 
     val micPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
-        if (granted) onStartListening()
-    }
-
-    val onMicClick: () -> Unit = {
-        val granted = ContextCompat.checkSelfPermission(
-            context,
-            Manifest.permission.RECORD_AUDIO
-        ) == PackageManager.PERMISSION_GRANTED
-        if (granted) onStartListening() else micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-    }
-
-    LaunchedEffect(notice) {
-        if (notice != null) {
-            delay(4000)
-            onNoticeShown()
+        if (granted) {
+            if (pendingOrbStart) {
+                pendingOrbStart = false
+                if (Settings.canDrawOverlays(context)) LyraOverlayService.start(context)
+                else openOverlaySettings(context)
+            } else onStartListening()
+        } else {
+            pendingOrbStart = false
         }
     }
 
+    val onMicClick: () -> Unit = {
+        val hasMic = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        if (hasMic) onStartListening() else micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+    }
+
+    val onOrbToggleClick: () -> Unit = {
+        if (overlayRunning) {
+            LyraOverlayService.stop(context)
+        } else {
+            val hasOverlay = Settings.canDrawOverlays(context)
+            val hasMic = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+            when {
+                !hasOverlay -> openOverlaySettings(context)
+                !hasMic -> { pendingOrbStart = true; micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO) }
+                else -> LyraOverlayService.start(context)
+            }
+        }
+    }
+
+    LaunchedEffect(notice) {
+        if (notice != null) { delay(4000); onNoticeShown() }
+    }
+
     Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(LyraBackground)
-            .drawBehind { drawGrid() }
+        modifier = Modifier.fillMaxSize().background(Color.Black).drawBehind { drawGrid() }
     ) {
+        TopBar(onMenuClick = { showSettings = true })
 
         Column(
-            modifier = Modifier
-                .weight(1f)
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp),
+            modifier = Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 20.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Text(
@@ -164,69 +123,66 @@ fun LyraDashboardScreen(
                 style = MaterialTheme.typography.headlineSmall,
                 fontWeight = FontWeight.Bold,
                 color = LyraText,
-                modifier = Modifier.padding(top = 8.dp)
+                modifier = Modifier.padding(top = 4.dp)
             )
-            AvatarHero(state)
+            AvatarHero(state = state)
             StatusPill(state.label())
             Spacer(Modifier.height(12.dp))
 
-            if (lastReply.isNotBlank()) {
-                ReplyCard(lastReply)
-                Spacer(Modifier.height(12.dp))
+            Surface(
+                onClick = onOrbToggleClick,
+                shape = RoundedCornerShape(50),
+                color = Color.Transparent,
+                border = BorderStroke(1.5.dp, Brush.horizontalGradient(listOf(LyraCyan, LyraPurple)))
+            ) {
+                Row(
+                    modifier = Modifier.background(
+                        Brush.horizontalGradient(
+                            if (overlayRunning) listOf(Color(0x55FF4FD8), Color(0x557C4DFF))
+                            else listOf(Color(0x4400E5FF), Color(0x447C4DFF))
+                        )
+                    ).padding(horizontal = 22.dp, vertical = 11.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = if (overlayRunning) Icons.Filled.StopCircle else Icons.Filled.AutoAwesome,
+                        contentDescription = null,
+                        tint = if (overlayRunning) Color(0xFFFF4FD8) else LyraCyan,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = if (overlayRunning) "Stop Live Orb" else "Launch Live Orb",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = LyraText
+                    )
+                }
             }
-            if (lastImage != null) {
-                ImageCard(lastImage)
-                Spacer(Modifier.height(12.dp))
-            }
+            Spacer(Modifier.height(14.dp))
+
+            if (lastReply.isNotBlank()) { ReplyCard(lastReply); Spacer(Modifier.height(12.dp)) }
+            if (lastImage != null) { ImageCard(lastImage); Spacer(Modifier.height(12.dp)) }
             if (notice != null) {
-                Text(
-                    text = notice,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = LyraCyan,
-                    modifier = Modifier.padding(bottom = 8.dp)
-                )
-            Spacer(Modifier.height(12.dp))
-            LiveOrb(
-                state = state,
-                size = 210.dp,
-                modifier = Modifier.align(Alignment.CenterHorizontally)
-            )
+                Surface(
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    color = LyraSurface,
+                    border = BorderStroke(1.dp, LyraCyan.copy(alpha = 0.6f))
+                ) {
+                    Text(notice, style = MaterialTheme.typography.bodyMedium, color = LyraCyan, modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp))
+                }
             }
 
             QuickActionRow()
-            Spacer(Modifier.height(10.dp))
-            OutlinedButton(
-                onClick = {
-                    if (Settings.canDrawOverlays(context)) {
-                        LyraOverlayService.start(context)
-                    } else {
-                        context.startActivity(
-                            Intent(
-                                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                                Uri.parse("package:${context.packageName}")
-                            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        )
-                    }
-                },
-                shape = RoundedCornerShape(50)
-            ) {
-                Text(text = "✨ Launch Live Orb", color = LyraCyan)
-            }
             Spacer(Modifier.height(16.dp))
             InfoCardRow(now)
             Spacer(Modifier.height(16.dp))
         }
 
-        ChatInputBar(
-            value = input,
-            onValueChange = { input = it },
-            onSend = {
-                if (input.isNotBlank()) {
-                    onSendText(input)
-                    input = ""
-                }
-            }
-        )
+        ChatInputBar(value = input, onValueChange = { input = it }, onSend = {
+            if (input.isNotBlank()) { onSendText(input); input = "" }
+        })
         BottomNavBar(onMicClick = onMicClick)
     }
 
@@ -234,43 +190,26 @@ fun LyraDashboardScreen(
         SettingsDialog(
             overlayRunning = overlayRunning,
             onDismiss = { showSettings = false },
-            onSaveKey = { key ->
-                onSaveApiKey(key)
-                showSettings = false
-            },
-            onToggleOverlay = { toggleOverlay(context, overlayRunning) }
+            onSaveKey = { key -> onSaveApiKey(key); showSettings = false },
+            onToggleOverlay = onOrbToggleClick
         )
     }
+}
+
+private fun openOverlaySettings(context: Context) {
+    context.startActivity(
+        Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${context.packageName}"))
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    )
 }
 
 private fun DrawScope.drawGrid() {
     val step = 48.dp.toPx()
-    val lineColor = LyraCyan.copy(alpha = 0.05f)
+    val lineColor = LyraCyan.copy(alpha = 0.04f)
     var x = 0f
-    while (x <= size.width) {
-        drawLine(color = lineColor, start = Offset(x, 0f), end = Offset(x, size.height), strokeWidth = 1f)
-        x += step
-    }
+    while (x <= size.width) { drawLine(lineColor, Offset(x, 0f), Offset(x, size.height), 1f); x += step }
     var y = 0f
-    while (y <= size.height) {
-        drawLine(color = lineColor, start = Offset(0f, y), end = Offset(size.width, y), strokeWidth = 1f)
-        y += step
-    }
-}
-
-private fun toggleOverlay(context: Context, running: Boolean) {
-    if (!Settings.canDrawOverlays(context)) {
-        context.startActivity(
-            Intent(
-                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                Uri.parse("package:${context.packageName}")
-            )
-        )
-    } else if (running) {
-        LyraOverlayService.stop(context)
-    } else {
-        LyraOverlayService.start(context)
-    }
+    while (y <= size.height) { drawLine(lineColor, Offset(0f, y), Offset(size.width, y), 1f); y += step }
 }
 
 fun greetingFor(hour: Int): String = when {
@@ -282,131 +221,65 @@ fun greetingFor(hour: Int): String = when {
 @Composable
 private fun TopBar(onMenuClick: () -> Unit) {
     Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .statusBarsPadding()
-            .padding(horizontal = 8.dp, vertical = 8.dp),
+        modifier = Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 8.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
-        IconButton(onClick = onMenuClick) {
-            Icon(Icons.Filled.Menu, contentDescription = "Settings", tint = LyraText)
-        }
+        IconButton(onClick = onMenuClick) { Icon(Icons.Filled.Menu, contentDescription = "Settings", tint = LyraText) }
         Text(
             text = "Lyra",
-            style = MaterialTheme.typography.headlineSmall.copy(
-                brush = Brush.horizontalGradient(listOf(LyraCyan, LyraPurple))
-            ),
+            style = MaterialTheme.typography.headlineSmall.copy(brush = Brush.horizontalGradient(listOf(LyraCyan, LyraPurple))),
             fontWeight = FontWeight.Bold
         )
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = { }) {
-                Icon(Icons.Filled.Notifications, contentDescription = "Notifications", tint = LyraText)
-            }
-        }
-    }
-}
-
-@Composable
-private fun SparksBadge(count: Int) {
-    Surface(
-        shape = RoundedCornerShape(50),
-        color = LyraSurfaceVariant,
-        border = BorderStroke(1.dp, LyraPurple.copy(alpha = 0.6f))
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Icon(
-                Icons.Filled.AutoAwesome,
-                contentDescription = null,
-                tint = Color(0xFFFFC857),
-                modifier = Modifier.size(16.dp)
-            )
-            Spacer(Modifier.width(4.dp))
-            Text(
-                text = "$count Sparks",
-                style = MaterialTheme.typography.labelLarge,
-                color = LyraText
-            )
-        }
+        IconButton(onClick = { }) { Icon(Icons.Filled.Notifications, contentDescription = "Notifications", tint = LyraText) }
     }
 }
 
 @Composable
 private fun AvatarHero(state: LyraState) {
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(300.dp),
-        contentAlignment = Alignment.CenterStart
-    ) {
-        val infiniteTransition = rememberInfiniteTransition(label = "lyra_alive")
-        val floatY by infiniteTransition.animateFloat(
-            initialValue = -10f,
-            targetValue = 10f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 2800, easing = FastOutSlowInEasing),
-                repeatMode = RepeatMode.Reverse
-            ),
-            label = "floatY"
-        )
-        val breatheScale by infiniteTransition.animateFloat(
-            initialValue = 1.0f,
-            targetValue = 1.09f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 2400, easing = FastOutSlowInEasing),
-                repeatMode = RepeatMode.Reverse
-            ),
-            label = "breatheScale"
-        )
-        val glowAlpha by infiniteTransition.animateFloat(
-            initialValue = 0.45f,
-            targetValue = 0.95f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 2200, easing = FastOutSlowInEasing),
-                repeatMode = RepeatMode.Reverse
-            ),
-            label = "glowAlpha"
-        )
+    val isSpeaking = state == LyraState.SPEAKING
+    val videoRes = if (isSpeaking) R.raw.lyra_talking else R.raw.lyra_idle
 
+    val infiniteTransition = rememberInfiniteTransition(label = "lyra_alive")
+    val floatY by infiniteTransition.animateFloat(-10f, 10f, infiniteRepeatable(tween(2800, easing = FastOutSlowInEasing), RepeatMode.Reverse), label = "floatY")
+    val breatheScale by infiniteTransition.animateFloat(1.0f, 1.09f, infiniteRepeatable(tween(2400, easing = FastOutSlowInEasing), RepeatMode.Reverse), label = "breatheScale")
+    val glowAlpha by infiniteTransition.animateFloat(0.45f, 0.95f, infiniteRepeatable(tween(2200, easing = FastOutSlowInEasing), RepeatMode.Reverse), label = "glowAlpha")
+
+    Box(modifier = Modifier.fillMaxWidth().height(300.dp), contentAlignment = Alignment.Center) {
         Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .fillMaxHeight(),
+            modifier = Modifier.size(260.dp).graphicsLayer {
+                scaleX = breatheScale * 1.15f; scaleY = breatheScale * 1.15f; alpha = glowAlpha
+            }.background(
+                brush = Brush.radialGradient(listOf(LyraCyan.copy(alpha = 0.85f), LyraPurple.copy(alpha = 0.5f), Color.Transparent)),
+                shape = CircleShape
+            )
+        )
+        Box(
+            modifier = Modifier.size(260.dp).graphicsLayer {
+                translationY = floatY.dp.toPx(); scaleX = breatheScale; scaleY = breatheScale
+            }.clip(CircleShape).background(Color.Black),
             contentAlignment = Alignment.Center
         ) {
-            // Dynamic glowing aura behind Lyra
-            Box(
-                modifier = Modifier
-                    .size(260.dp)
-                    .graphicsLayer {
-                        scaleX = breatheScale * 1.15f
-                        scaleY = breatheScale * 1.15f
-                        alpha = glowAlpha
+            AndroidView(
+                modifier = Modifier.fillMaxSize(),
+                factory = { ctx ->
+                    VideoView(ctx).apply {
+                        setBackgroundColor(android.graphics.Color.BLACK)
+                        setOnPreparedListener { mp ->
+                            mp.isLooping = true
+                            mp.setVolume(0f, 0f)
+                            start()
+                        }
+                        setOnErrorListener { _, _, _ -> true }
                     }
-                    .background(
-                        brush = Brush.radialGradient(
-                            colors = listOf(LyraCyan, LyraPurple.copy(alpha = 0.4f), androidx.compose.ui.graphics.Color.Transparent)
-                        ),
-                        shape = CircleShape
-                    )
-            )
-            // Breathing + floating character
-            Image(
-                painter = painterResource(R.drawable.lyra_avatar),
-                contentDescription = "Lyra avatar",
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .fillMaxHeight()
-                    .graphicsLayer {
-                        translationY = floatY
-                        scaleX = breatheScale
-                        scaleY = breatheScale
-                    },
-                contentScale = ContentScale.Fit,
-                alignment = Alignment.Center
+                },
+                update = { view ->
+                    if (view.tag != videoRes) {
+                        view.tag = videoRes
+                        view.setVideoURI(Uri.parse("android.resource://${view.context.packageName}/$videoRes"))
+                        view.start()
+                    }
+                }
             )
         }
     }
@@ -414,60 +287,26 @@ private fun AvatarHero(state: LyraState) {
 
 @Composable
 private fun StatusPill(label: String) {
-    Surface(
-        shape = RoundedCornerShape(50),
-        color = LyraSurfaceVariant,
-        border = BorderStroke(1.dp, LyraCyan.copy(alpha = 0.4f))
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Icon(
-                Icons.Filled.GraphicEq,
-                contentDescription = null,
-                tint = LyraCyan,
-                modifier = Modifier.size(18.dp)
-            )
+    Surface(shape = RoundedCornerShape(50), color = LyraSurfaceVariant, border = BorderStroke(1.dp, LyraCyan.copy(alpha = 0.4f))) {
+        Row(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Filled.GraphicEq, contentDescription = null, tint = LyraCyan, modifier = Modifier.size(18.dp))
             Spacer(Modifier.width(8.dp))
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelLarge,
-                color = LyraText
-            )
+            Text(text = label, style = MaterialTheme.typography.labelLarge, color = LyraText)
         }
     }
 }
 
 @Composable
 private fun ReplyCard(text: String) {
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
-        color = LyraSurface,
-        border = BorderStroke(1.dp, LyraPurple.copy(alpha = 0.4f))
-    ) {
-        Text(
-            text = text,
-            style = MaterialTheme.typography.bodyLarge,
-            color = LyraText,
-            modifier = Modifier.padding(14.dp)
-        )
+    Surface(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp), color = LyraSurface, border = BorderStroke(1.dp, LyraPurple.copy(alpha = 0.4f))) {
+        Text(text = text, style = MaterialTheme.typography.bodyLarge, color = LyraText, modifier = Modifier.padding(14.dp))
     }
 }
 
 @Composable
 private fun PillButton(icon: ImageVector, label: String, tint: Color) {
-    Surface(
-        onClick = { },
-        shape = RoundedCornerShape(50),
-        color = LyraSurface,
-        border = BorderStroke(1.dp, LyraPurple.copy(alpha = 0.4f))
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
+    Surface(onClick = { }, shape = RoundedCornerShape(50), color = LyraSurface, border = BorderStroke(1.dp, LyraPurple.copy(alpha = 0.4f))) {
+        Row(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
             Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(18.dp))
             Spacer(Modifier.width(6.dp))
             Text(text = label, style = MaterialTheme.typography.labelLarge, color = LyraText)
@@ -477,10 +316,7 @@ private fun PillButton(icon: ImageVector, label: String, tint: Color) {
 
 @Composable
 private fun QuickActionRow() {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceEvenly
-    ) {
+    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
         PillButton(Icons.Filled.MusicNote, "Gaane", LyraPurple)
         PillButton(Icons.Filled.MenuBook, "Padhai", Color(0xFF4ADE80))
         PillButton(Icons.Filled.Edit, "Journal", Color(0xFFF5A623))
@@ -490,52 +326,16 @@ private fun QuickActionRow() {
 @Composable
 private fun InfoCardRow(now: Calendar) {
     val dateLabel = SimpleDateFormat("EEE, MMM", Locale.ENGLISH).format(now.time)
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        InfoCard(
-            title = "Mausam",
-            icon = Icons.Filled.WbCloudy,
-            iconTint = LyraCyan,
-            value = "--°",
-            subtitle = "Coming soon",
-            modifier = Modifier.weight(1f)
-        )
-        InfoCard(
-            title = "Aaj",
-            icon = Icons.Filled.CalendarToday,
-            iconTint = LyraCyan,
-            value = now.get(Calendar.DAY_OF_MONTH).toString(),
-            subtitle = dateLabel,
-            modifier = Modifier.weight(1f)
-        )
-        InfoCard(
-            title = "Mood",
-            icon = Icons.Filled.Favorite,
-            iconTint = Color(0xFFFF5C7A),
-            value = "Sab badhiya",
-            subtitle = "Coming soon",
-            modifier = Modifier.weight(1f)
-        )
+    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        InfoCard("Mausam", Icons.Filled.WbCloudy, LyraCyan, "--°", "Coming soon", Modifier.weight(1f))
+        InfoCard("Aaj", Icons.Filled.CalendarToday, LyraCyan, now.get(Calendar.DAY_OF_MONTH).toString(), dateLabel, Modifier.weight(1f))
+        InfoCard("Mood", Icons.Filled.Favorite, Color(0xFFFF5C7A), "Sab badhiya", "Coming soon", Modifier.weight(1f))
     }
 }
 
 @Composable
-private fun InfoCard(
-    title: String,
-    icon: ImageVector,
-    iconTint: Color,
-    value: String,
-    subtitle: String,
-    modifier: Modifier = Modifier
-) {
-    Surface(
-        modifier = modifier,
-        shape = RoundedCornerShape(18.dp),
-        color = LyraSurface,
-        border = BorderStroke(1.dp, LyraSurfaceVariant)
-    ) {
+private fun InfoCard(title: String, icon: ImageVector, iconTint: Color, value: String, subtitle: String, modifier: Modifier = Modifier) {
+    Surface(modifier = modifier, shape = RoundedCornerShape(18.dp), color = LyraSurface, border = BorderStroke(1.dp, LyraSurfaceVariant)) {
         Column(modifier = Modifier.padding(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(icon, contentDescription = null, tint = iconTint, modifier = Modifier.size(18.dp))
@@ -543,76 +343,41 @@ private fun InfoCard(
                 Text(text = title, style = MaterialTheme.typography.labelMedium, color = LyraMuted)
             }
             Spacer(Modifier.height(8.dp))
-            Text(
-                text = value,
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.Bold,
-                color = LyraText
-            )
+            Text(text = value, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = LyraText)
             Text(text = subtitle, style = MaterialTheme.typography.bodySmall, color = LyraMuted)
         }
     }
 }
 
 @Composable
-private fun ChatInputBar(
-    value: String,
-    onValueChange: (String) -> Unit,
-    onSend: () -> Unit
-) {
+private fun ChatInputBar(value: String, onValueChange: (String) -> Unit, onSend: () -> Unit) {
     Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 8.dp),
-        shape = RoundedCornerShape(50),
-        color = LyraSurface,
-        border = BorderStroke(1.dp, LyraPurple.copy(alpha = 0.3f))
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+        shape = RoundedCornerShape(50), color = LyraSurface, border = BorderStroke(1.dp, LyraPurple.copy(alpha = 0.3f))
     ) {
-        Row(
-            modifier = Modifier.padding(start = 4.dp, end = 4.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            IconButton(onClick = { }) {
-                Icon(Icons.Filled.AttachFile, contentDescription = "Attach", tint = LyraMuted)
-            }
+        Row(modifier = Modifier.padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = { }) { Icon(Icons.Filled.AttachFile, contentDescription = "Attach", tint = LyraMuted) }
             TextField(
-                value = value,
-                onValueChange = onValueChange,
-                modifier = Modifier.weight(1f),
-                placeholder = { Text("Lyra se kuch bhi poochho...", color = LyraMuted) },
-                singleLine = true,
+                value = value, onValueChange = onValueChange, modifier = Modifier.weight(1f),
+                placeholder = { Text("Lyra se kuch bhi poochho...", color = LyraMuted) }, singleLine = true,
                 colors = TextFieldDefaults.colors(
-                    focusedContainerColor = Color.Transparent,
-                    unfocusedContainerColor = Color.Transparent,
-                    focusedIndicatorColor = Color.Transparent,
-                    unfocusedIndicatorColor = Color.Transparent,
-                    disabledIndicatorColor = Color.Transparent,
-                    focusedTextColor = LyraText,
-                    unfocusedTextColor = LyraText,
-                    cursorColor = LyraCyan
+                    focusedContainerColor = Color.Transparent, unfocusedContainerColor = Color.Transparent,
+                    focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent,
+                    disabledIndicatorColor = Color.Transparent, focusedTextColor = LyraText,
+                    unfocusedTextColor = LyraText, cursorColor = LyraCyan
                 )
             )
-            IconButton(onClick = onSend) {
-                Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send", tint = LyraCyan)
-            }
+            IconButton(onClick = onSend) { Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send", tint = LyraCyan) }
         }
     }
 }
 
 @Composable
 private fun BottomNavBar(onMicClick: () -> Unit) {
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        color = LyraSurface,
-        border = BorderStroke(1.dp, LyraSurfaceVariant)
-    ) {
+    Surface(modifier = Modifier.fillMaxWidth(), color = LyraSurface, border = BorderStroke(1.dp, LyraSurfaceVariant)) {
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(horizontal = 8.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.SpaceAround,
-            verticalAlignment = Alignment.CenterVertically
+            modifier = Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 8.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.SpaceAround, verticalAlignment = Alignment.CenterVertically
         ) {
             NavItem(Icons.Filled.Home, "Home", selected = true)
             NavItem(Icons.Filled.CameraAlt, "Scan")
@@ -635,66 +400,30 @@ private fun NavItem(icon: ImageVector, label: String, selected: Boolean = false)
 @Composable
 private fun MicOrb(onClick: () -> Unit) {
     Box(
-        modifier = Modifier
-            .size(64.dp)
-            .clip(CircleShape)
-            .background(Brush.linearGradient(listOf(LyraCyan, LyraPurple)))
-            .clickable(onClick = onClick),
+        modifier = Modifier.size(64.dp).clip(CircleShape)
+            .background(Brush.linearGradient(listOf(LyraCyan, LyraPurple))).clickable(onClick = onClick),
         contentAlignment = Alignment.Center
-    ) {
-        Icon(
-            Icons.Filled.Mic,
-            contentDescription = "Voice input",
-            tint = Color.White,
-            modifier = Modifier.size(30.dp)
-        )
-    }
+    ) { Icon(Icons.Filled.Mic, contentDescription = "Voice input", tint = Color.White, modifier = Modifier.size(30.dp)) }
 }
 
 @Composable
-private fun SettingsDialog(
-    overlayRunning: Boolean,
-    onDismiss: () -> Unit,
-    onSaveKey: (String) -> Unit,
-    onToggleOverlay: () -> Unit
-) {
+private fun SettingsDialog(overlayRunning: Boolean, onDismiss: () -> Unit, onSaveKey: (String) -> Unit, onToggleOverlay: () -> Unit) {
     var key by remember { mutableStateOf("") }
     AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Settings") },
+        onDismissRequest = onDismiss, title = { Text("Settings") },
         text = {
             Column {
-                Text(
-                    text = "Gemini API key Google AI Studio se lo aur yahan paste karo. Ye phone par encrypted save hogi.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = LyraMuted
-                )
+                Text("Gemini API key Google AI Studio se lo aur yahan paste karo. Ye phone ke private app storage mein save hogi.", style = MaterialTheme.typography.bodyMedium, color = LyraMuted)
                 Spacer(Modifier.height(12.dp))
-                OutlinedTextField(
-                    value = key,
-                    onValueChange = { key = it },
-                    singleLine = true,
-                    label = { Text("API key") }
-                )
+                OutlinedTextField(value = key, onValueChange = { key = it }, singleLine = true, label = { Text("API key") })
                 Spacer(Modifier.height(12.dp))
                 OutlinedButton(onClick = onToggleOverlay, shape = RoundedCornerShape(50)) {
-                    Text(
-                        text = if (overlayRunning) "Floating avatar band karo" else "Floating avatar chalu karo",
-                        color = LyraText
-                    )
+                    Text(if (overlayRunning) "Stop Live Orb" else "Launch Live Orb", color = LyraText)
                 }
             }
         },
-        confirmButton = {
-            TextButton(onClick = { if (key.isNotBlank()) onSaveKey(key) }) {
-                Text("Save key")
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Close")
-            }
-        }
+        confirmButton = { TextButton(onClick = { if (key.isNotBlank()) onSaveKey(key.trim()) }) { Text("Save key") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Close") } }
     )
 }
 
@@ -703,48 +432,17 @@ private fun ImageCard(uriString: String) {
     val context = LocalContext.current
     val bitmap by produceState<ImageBitmap?>(initialValue = null, uriString) {
         value = withContext(Dispatchers.IO) {
-            runCatching {
-                context.contentResolver.openInputStream(Uri.parse(uriString))?.use {
-                    BitmapFactory.decodeStream(it)
-                }?.asImageBitmap()
-            }.getOrNull()
+            runCatching { context.contentResolver.openInputStream(Uri.parse(uriString))?.use { BitmapFactory.decodeStream(it) }?.asImageBitmap() }.getOrNull()
         }
     }
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
-        color = LyraSurface,
-        border = BorderStroke(1.dp, LyraPurple.copy(alpha = 0.4f))
-    ) {
+    Surface(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp), color = LyraSurface, border = BorderStroke(1.dp, LyraPurple.copy(alpha = 0.4f))) {
         Column(modifier = Modifier.padding(12.dp)) {
-            Text(
-                text = "Lyra ki banayi image",
-                style = MaterialTheme.typography.labelLarge,
-                color = LyraText
-            )
+            Text("Lyra ki banayi image", style = MaterialTheme.typography.labelLarge, color = LyraText)
             Spacer(Modifier.height(8.dp))
             val loaded = bitmap
-            if (loaded != null) {
-                Image(
-                    bitmap = loaded,
-                    contentDescription = "Generated image",
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(220.dp)
-                        .clip(RoundedCornerShape(12.dp)),
-                    contentScale = ContentScale.Crop
-                )
-            } else {
-                Text(
-                    text = "Image load ho rahi hai...",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = LyraMuted
-                )
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End
-            ) {
+            if (loaded != null) Image(bitmap = loaded, contentDescription = "Generated image", modifier = Modifier.fillMaxWidth().height(220.dp).clip(RoundedCornerShape(12.dp)), contentScale = ContentScale.Crop)
+            else Text("Image load ho rahi hai...", style = MaterialTheme.typography.bodyMedium, color = LyraMuted)
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                 TextButton(onClick = { shareImage(context, Uri.parse(uriString)) }) {
                     Icon(Icons.Filled.Share, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
@@ -757,11 +455,7 @@ private fun ImageCard(uriString: String) {
 
 private fun shareImage(context: Context, uri: Uri) {
     val send = Intent(Intent.ACTION_SEND).apply {
-        type = "image/png"
-        putExtra(Intent.EXTRA_STREAM, uri)
-        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        type = "image/png"; putExtra(Intent.EXTRA_STREAM, uri); addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
     }
-    context.startActivity(
-        Intent.createChooser(send, "Image bhejo").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-    )
+    context.startActivity(Intent.createChooser(send, "Image bhejo").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
 }

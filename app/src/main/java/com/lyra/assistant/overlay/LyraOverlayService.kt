@@ -1,47 +1,45 @@
 package com.lyra.assistant.overlay
 
 import android.animation.ValueAnimator
+import android.app.AlarmManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
-import android.graphics.Canvas
-import android.graphics.Color
-import android.graphics.Matrix
-import android.graphics.Paint
-import android.graphics.PixelFormat
-import android.graphics.SweepGradient
-import android.graphics.drawable.GradientDrawable
+import android.graphics.*
 import android.os.Build
 import android.os.IBinder
+import android.os.SystemClock
 import android.provider.Settings
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.view.animation.LinearInterpolator
-import android.widget.TextView
+import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
+import com.lyra.assistant.MainActivity
 import com.lyra.assistant.ui.LyraOverlayBus
 import com.lyra.assistant.ui.LyraState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
+import kotlin.math.abs
+import kotlin.math.sin
 
 class LyraOverlayService : Service() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var windowManager: WindowManager? = null
-    private var avatarView: TextView? = null
-    private var avatarBackground: GradientDrawable? = null
-    private var glowView: EdgeGlowView? = null
+    private var orbView: FloatingLiveOrbView? = null
+    private var glowView: NeonEdgeGlowView? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -55,7 +53,10 @@ class LyraOverlayService : Service() {
         addViews()
         LyraOverlayBus.running.value = true
         scope.launch {
-            LyraOverlayBus.state.collect { render(it) }
+            LyraOverlayBus.state.collect { state ->
+                orbView?.setLyraState(state)
+                glowView?.setLyraState(state)
+            }
         }
     }
 
@@ -64,16 +65,36 @@ class LyraOverlayService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
+        startForegroundCompat()
+        if (orbView == null && Settings.canDrawOverlays(this)) {
+            addViews()
+        }
         return START_STICKY
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        val restartPi = PendingIntent.getService(
+            applicationContext,
+            4002,
+            Intent(applicationContext, LyraOverlayService::class.java),
+            PendingIntent.FLAG_ONE_SHOT or PendingIntent.FLAG_IMMUTABLE
+        )
+        (getSystemService(ALARM_SERVICE) as AlarmManager).setExactAndAllowWhileIdle(
+            AlarmManager.ELAPSED_REALTIME_WAKEUP,
+            SystemClock.elapsedRealtime() + 1500L,
+            restartPi
+        )
+        super.onTaskRemoved(rootIntent)
     }
 
     override fun onDestroy() {
         scope.cancel()
-        glowView?.stop()
-        removeView(glowView)
-        removeView(avatarView)
+        glowView?.stopAnim()
+        orbView?.stopAnim()
+        removeSafe(glowView)
+        removeSafe(orbView)
         glowView = null
-        avatarView = null
+        orbView = null
         LyraOverlayBus.running.value = false
         super.onDestroy()
     }
@@ -81,60 +102,59 @@ class LyraOverlayService : Service() {
     private fun addViews() {
         val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
         windowManager = wm
+        val overlayType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+        } else {
+            @Suppress("DEPRECATION")
+            WindowManager.LayoutParams.TYPE_PHONE
+        }
 
-        val glow = EdgeGlowView(this)
-        glow.visibility = View.GONE
+        val glow = NeonEdgeGlowView(this)
         val glowParams = WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.MATCH_PARENT,
-            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            overlayType,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
                 WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
             PixelFormat.TRANSLUCENT
         )
-        wm.addView(glow, glowParams)
-        glowView = glow
-
-        val background = GradientDrawable().apply {
-            shape = GradientDrawable.OVAL
-            setColor(stateColor(LyraState.IDLE))
-            setStroke(dp(2), Color.CYAN)
-        }
-        avatarBackground = background
-
-        val avatar = TextView(this).apply {
-            text = "LYRA"
-            setTextColor(Color.WHITE)
-            textSize = 13f
-            gravity = Gravity.CENTER
-            this.background = background
+        runCatching {
+            wm.addView(glow, glowParams)
+            glowView = glow
         }
 
-        val size = dp(96)
-        val avatarParams = WindowManager.LayoutParams(
+        val size = dp(84)
+        val orb = FloatingLiveOrbView(this)
+        val orbParams = WindowManager.LayoutParams(
             size,
             size,
-            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            overlayType,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = dp(16)
-            y = dp(240)
+            x = resources.displayMetrics.widthPixels - size - dp(16)
+            y = resources.displayMetrics.heightPixels / 2 - size / 2
         }
-        avatar.setOnTouchListener(dragListener(avatarParams))
-        wm.addView(avatar, avatarParams)
-        avatarView = avatar
+        orb.setOnTouchListener(orbTouchListener(orbParams))
+        runCatching {
+            wm.addView(orb, orbParams)
+            orbView = orb
+        }
     }
 
-    private fun dragListener(params: WindowManager.LayoutParams): View.OnTouchListener {
+    private fun orbTouchListener(params: WindowManager.LayoutParams): View.OnTouchListener {
         var startX = 0
         var startY = 0
         var touchX = 0f
         var touchY = 0f
+        var downTime = 0L
+        var moved = false
+
         return View.OnTouchListener { view, event ->
             when (event.action) {
                 MotionEvent.ACTION_DOWN -> {
@@ -142,12 +162,40 @@ class LyraOverlayService : Service() {
                     startY = params.y
                     touchX = event.rawX
                     touchY = event.rawY
+                    downTime = SystemClock.uptimeMillis()
+                    moved = false
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    params.x = startX + (event.rawX - touchX).toInt()
-                    params.y = startY + (event.rawY - touchY).toInt()
-                    windowManager?.updateViewLayout(view, params)
+                    val dx = event.rawX - touchX
+                    val dy = event.rawY - touchY
+                    if (abs(dx) > 10 || abs(dy) > 10) moved = true
+                    params.x = startX + dx.toInt()
+                    params.y = startY + dy.toInt()
+                    runCatching { windowManager?.updateViewLayout(view, params) }
+                    true
+                }
+                MotionEvent.ACTION_UP -> {
+                    val heldMs = SystemClock.uptimeMillis() - downTime
+                    when {
+                        !moved && heldMs > 650L -> {
+                            Toast.makeText(this, "Lyra Live Orb band ho gaya", Toast.LENGTH_SHORT).show()
+                            stopSelf()
+                        }
+                        !moved -> {
+                            val next = if (LyraOverlayBus.state.value == LyraState.LISTENING) {
+                                LyraState.IDLE
+                            } else {
+                                LyraState.LISTENING
+                            }
+                            LyraOverlayBus.state.value = next
+                            val launch = Intent(this, MainActivity::class.java).apply {
+                                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+                                putExtra(EXTRA_TOGGLE_LISTEN, next == LyraState.LISTENING)
+                            }
+                            startActivity(launch)
+                        }
+                    }
                     true
                 }
                 else -> false
@@ -155,100 +203,103 @@ class LyraOverlayService : Service() {
         }
     }
 
-    private fun render(state: LyraState) {
-        avatarBackground?.setColor(stateColor(state))
-        val glow = glowView ?: return
-        if (state == LyraState.IDLE) {
-            glow.stop()
-            glow.visibility = View.GONE
-        } else {
-            glow.visibility = View.VISIBLE
-            glow.start()
-        }
-    }
-
-    private fun stateColor(state: LyraState): Int = when (state) {
-        LyraState.IDLE -> Color.parseColor("#9B5CFF")
-        LyraState.THINKING -> Color.parseColor("#F5A623")
-        LyraState.AUTOMATING -> Color.parseColor("#FF7A59")
-        LyraState.LISTENING -> Color.parseColor("#38E1F5")
-        LyraState.SPEAKING -> Color.parseColor("#FF4FD8")
-    }
-
-    private fun removeView(view: View?) {
-        if (view != null) {
-            runCatching { windowManager?.removeView(view) }
-        }
+    private fun removeSafe(view: View?) {
+        if (view != null) runCatching { windowManager?.removeView(view) }
     }
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 
     private fun startForegroundCompat() {
-        val channelId = "lyra_overlay"
         val manager = getSystemService(NotificationManager::class.java)
-        if (manager.getNotificationChannel(channelId) == null) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            manager.getNotificationChannel(CHANNEL_ID) == null
+        ) {
             manager.createNotificationChannel(
-                NotificationChannel(channelId, "Lyra floating avatar", NotificationManager.IMPORTANCE_LOW)
+                NotificationChannel(CHANNEL_ID, "Lyra Live Orb", NotificationManager.IMPORTANCE_LOW)
+                    .apply { setShowBadge(false) }
             )
         }
-        val notification: Notification = NotificationCompat.Builder(this, channelId)
-            .setContentTitle("Lyra active hai")
-            .setContentText("Floating avatar chal raha hai")
+        val openPi = PendingIntent.getActivity(
+            this, 0,
+            Intent(this, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_NEW_TASK
+            },
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        val stopPi = PendingIntent.getService(
+            this, 1,
+            Intent(this, LyraOverlayService::class.java).setAction(ACTION_STOP),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        val notification: Notification = NotificationCompat.Builder(this, CHANNEL_ID)
+            .setContentTitle("Lyra Live Orb active hai")
+            .setContentText("Tap orb to speak • Long-press to stop")
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .setOngoing(true)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setCategory(NotificationCompat.CATEGORY_SERVICE)
+            .setContentIntent(openPi)
+            .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Stop", stopPi)
             .build()
+
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+            startForeground(
+                NOTIFICATION_ID,
+                notification,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE or
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+            )
         } else {
             startForeground(NOTIFICATION_ID, notification)
         }
     }
 
     companion object {
+        const val CHANNEL_ID = "lyra_overlay"
         private const val NOTIFICATION_ID = 4001
         const val ACTION_STOP = "com.lyra.assistant.overlay.STOP"
+        const val EXTRA_TOGGLE_LISTEN = "com.lyra.assistant.TOGGLE_LISTEN"
 
         fun start(context: Context) {
-            ContextCompat.startForegroundService(
-                context,
-                Intent(context, LyraOverlayService::class.java)
-            )
+            ContextCompat.startForegroundService(context, Intent(context, LyraOverlayService::class.java))
         }
 
         fun stop(context: Context) {
-            context.startService(
-                Intent(context, LyraOverlayService::class.java).setAction(ACTION_STOP)
-            )
+            context.stopService(Intent(context, LyraOverlayService::class.java))
         }
     }
 }
 
-private class EdgeGlowView(context: Context) : View(context) {
-
-    private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeWidth = 14f
-    }
-    private val sweepMatrix = Matrix()
+private class NeonEdgeGlowView(context: Context) : View(context) {
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private val rect = RectF()
+    private val matrix = Matrix()
+    private var activeState: LyraState = LyraState.IDLE
+    private var angle = 0f
     private val colors = intArrayOf(
-        Color.CYAN, Color.MAGENTA, Color.BLUE, Color.GREEN,
-        Color.YELLOW, Color.RED, Color.CYAN
+        Color.parseColor("#00E5FF"),
+        Color.parseColor("#7C4DFF"),
+        Color.parseColor("#FF4FD8"),
+        Color.parseColor("#00FFA3"),
+        Color.parseColor("#00E5FF")
     )
     private var shader: SweepGradient? = null
-    private var sweepAngle = 0f
 
     private val animator = ValueAnimator.ofFloat(0f, 360f).apply {
-        duration = 3000L
+        duration = 3200L
         repeatCount = ValueAnimator.INFINITE
         interpolator = LinearInterpolator()
-        addUpdateListener { anim ->
-            sweepAngle = anim.animatedValue as Float
-            invalidate()
-        }
+        addUpdateListener { angle = it.animatedValue as Float; invalidate() }
+        start()
     }
 
-    init {
-        setWillNotDraw(false)
+    init { setWillNotDraw(false) }
+
+    fun setLyraState(state: LyraState) {
+        activeState = state
+        animator.duration = if (state == LyraState.IDLE) 3200L else 1400L
+        invalidate()
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
@@ -258,19 +309,114 @@ private class EdgeGlowView(context: Context) : View(context) {
 
     override fun onDraw(canvas: Canvas) {
         val current = shader ?: return
-        sweepMatrix.reset()
-        sweepMatrix.postRotate(sweepAngle, width / 2f, height / 2f)
-        current.setLocalMatrix(sweepMatrix)
+        val d = resources.displayMetrics.density
+        matrix.reset()
+        matrix.postRotate(angle, width / 2f, height / 2f)
+        current.setLocalMatrix(matrix)
+
+        val pulse = (0.75f + 0.25f * sin(Math.toRadians(angle.toDouble() * 2))).toFloat()
+        val coreStroke = (if (activeState == LyraState.IDLE) 4f else 6f) * d
+        val softStroke = coreStroke * 3f
+        val corner = 34f * d
+
+        glowPaint.shader = current
+        glowPaint.strokeWidth = softStroke
+        glowPaint.alpha = (if (activeState == LyraState.IDLE) 75f * pulse else 120f * pulse).toInt().coerceIn(30, 160)
+        rect.set(softStroke / 2f, softStroke / 2f, width - softStroke / 2f, height - softStroke / 2f)
+        canvas.drawRoundRect(rect, corner, corner, glowPaint)
+
         paint.shader = current
-        val inset = paint.strokeWidth / 2f
-        canvas.drawRect(inset, inset, width - inset, height - inset, paint)
+        paint.strokeWidth = coreStroke
+        paint.alpha = if (activeState == LyraState.IDLE) 195 else 245
+        rect.set(coreStroke / 2f, coreStroke / 2f, width - coreStroke / 2f, height - coreStroke / 2f)
+        canvas.drawRoundRect(rect, corner, corner, paint)
     }
 
-    fun start() {
-        if (!animator.isRunning) animator.start()
+    fun stopAnim() { animator.cancel() }
+}
+
+private class FloatingLiveOrbView(context: Context) : View(context) {
+    private val haloPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private val corePaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val wavePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.WHITE
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+    }
+    private val matrix = Matrix()
+    private val ringColors = intArrayOf(
+        Color.parseColor("#00E5FF"),
+        Color.parseColor("#7C4DFF"),
+        Color.parseColor("#FF4FD8"),
+        Color.parseColor("#00E5FF")
+    )
+    private var currentState: LyraState = LyraState.IDLE
+    private var phase = 0f
+
+    private val animator = ValueAnimator.ofFloat(0f, 1f).apply {
+        duration = 2400L
+        repeatCount = ValueAnimator.INFINITE
+        interpolator = LinearInterpolator()
+        addUpdateListener { phase = it.animatedValue as Float; invalidate() }
+        start()
     }
 
-    fun stop() {
-        animator.cancel()
+    fun setLyraState(state: LyraState) {
+        currentState = state
+        animator.duration = when (state) {
+            LyraState.LISTENING, LyraState.SPEAKING -> 1100L
+            LyraState.THINKING, LyraState.AUTOMATING -> 1600L
+            LyraState.IDLE -> 2400L
+        }
+        invalidate()
     }
+
+    override fun onDraw(canvas: Canvas) {
+        val cx = width / 2f; val cy = height / 2f; val r = minOf(cx, cy)
+        val pulse = 0.88f + 0.12f * sin(phase * Math.PI * 2).toFloat()
+
+        haloPaint.shader = RadialGradient(
+            cx, cy, r * pulse,
+            intArrayOf(Color.argb(190, 0, 229, 255), Color.argb(135, 124, 77, 255), Color.TRANSPARENT),
+            floatArrayOf(0.2f, 0.65f, 1f), Shader.TileMode.CLAMP
+        )
+        canvas.drawCircle(cx, cy, r * pulse, haloPaint)
+
+        val sweep = SweepGradient(cx, cy, ringColors, null)
+        matrix.setRotate(phase * 360f, cx, cy)
+        sweep.setLocalMatrix(matrix)
+        ringPaint.shader = sweep
+        ringPaint.strokeWidth = r * 0.11f
+        canvas.drawCircle(cx, cy, r * 0.65f, ringPaint)
+
+        val coreInner = when (currentState) {
+            LyraState.LISTENING -> Color.parseColor("#B2EBF2")
+            LyraState.SPEAKING -> Color.parseColor("#F8BBD0")
+            LyraState.THINKING, LyraState.AUTOMATING -> Color.parseColor("#FFE0B2")
+            LyraState.IDLE -> Color.parseColor("#E0F7FA")
+        }
+        val coreOuter = when (currentState) {
+            LyraState.LISTENING -> Color.parseColor("#00838F")
+            LyraState.SPEAKING -> Color.parseColor("#880E4F")
+            LyraState.THINKING, LyraState.AUTOMATING -> Color.parseColor("#E65100")
+            LyraState.IDLE -> Color.parseColor("#4A148C")
+        }
+        corePaint.shader = RadialGradient(
+            cx, cy, r * 0.56f,
+            intArrayOf(coreInner, Color.parseColor("#00B8D4"), coreOuter),
+            floatArrayOf(0f, 0.45f, 1f), Shader.TileMode.CLAMP
+        )
+        canvas.drawCircle(cx, cy, r * 0.54f * (0.94f + 0.06f * pulse), corePaint)
+
+        wavePaint.strokeWidth = r * 0.075f
+        val barAmp = if (currentState == LyraState.IDLE) 0.13f else 0.24f
+        for (i in -2..2) {
+            val x = cx + i * r * 0.13f
+            val h = r * (0.09f + barAmp * abs(sin(phase * Math.PI * 2 + i * 0.9)).toFloat())
+            canvas.drawLine(x, cy - h, x, cy + h, wavePaint)
+        }
+    }
+
+    fun stopAnim() { animator.cancel() }
 }

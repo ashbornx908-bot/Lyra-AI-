@@ -8,13 +8,21 @@ import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import android.speech.tts.Voice
 import java.util.Locale
+
+interface SpeechSynthesizer {
+    fun speak(text: String, onDone: () -> Unit)
+    fun stop()
+    fun release()
+}
 
 class VoiceManager(
     context: Context,
     private val onSpeechResult: (String) -> Unit,
     private val onFailure: (String) -> Unit,
-    private val onSpeakingDone: () -> Unit
+    private val onSpeakingDone: () -> Unit,
+    private val externalSynthesizer: SpeechSynthesizer? = null
 ) {
     private val appContext = context.applicationContext
     private var ttsReady = false
@@ -26,60 +34,32 @@ class VoiceManager(
         override fun onRmsChanged(rmsdB: Float) {}
         override fun onBufferReceived(buffer: ByteArray?) {}
         override fun onEndOfSpeech() {}
-
-        override fun onError(error: Int) {
-            onFailure("Sun nahi paayi, dobara bolo")
-        }
-
+        override fun onError(error: Int) = onFailure("Sun nahi paayi, dobara bolo")
         override fun onResults(results: Bundle?) {
-            val text = results
-                ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                ?.firstOrNull()
-            if (text.isNullOrBlank()) {
-                onFailure("Sun nahi paayi, dobara bolo")
-            } else {
-                onSpeechResult(text)
-            }
+            val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
+            if (text.isNullOrBlank()) onFailure("Sun nahi paayi, dobara bolo") else onSpeechResult(text)
         }
-
         override fun onPartialResults(partialResults: Bundle?) {}
         override fun onEvent(eventType: Int, params: Bundle?) {}
     }
 
     private val recognizer: SpeechRecognizer? =
         if (SpeechRecognizer.isRecognitionAvailable(appContext)) {
-            SpeechRecognizer.createSpeechRecognizer(appContext).also {
-                it.setRecognitionListener(recognitionListener)
-            }
-        } else {
-            null
-        }
+            SpeechRecognizer.createSpeechRecognizer(appContext).also { it.setRecognitionListener(recognitionListener) }
+        } else null
 
     init {
-        tts = TextToSpeech(appContext) { status ->
-            if (status == TextToSpeech.SUCCESS) {
-                val engine = tts
-                if (engine != null) {
-                    val result = engine.setLanguage(Locale.forLanguageTag("en-IN"))
-                    if (result == TextToSpeech.LANG_MISSING_DATA ||
-                        result == TextToSpeech.LANG_NOT_SUPPORTED
-                    ) {
-                        engine.setLanguage(Locale.US)
-                    }
+        if (externalSynthesizer == null) {
+            tts = TextToSpeech(appContext) { status ->
+                if (status == TextToSpeech.SUCCESS) {
+                    val engine = tts ?: return@TextToSpeech
+                    configureExpressiveHindiVoice(engine)
                     engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                         override fun onStart(utteranceId: String?) {}
-                        override fun onDone(utteranceId: String?) {
-                            onSpeakingDone()
-                        }
-
+                        override fun onDone(utteranceId: String?) = onSpeakingDone()
                         @Deprecated("Deprecated in Java")
-                        override fun onError(utteranceId: String?) {
-                            onSpeakingDone()
-                        }
-
-                        override fun onError(utteranceId: String?, errorCode: Int) {
-                            onSpeakingDone()
-                        }
+                        override fun onError(utteranceId: String?) = onSpeakingDone()
+                        override fun onError(utteranceId: String?, errorCode: Int) = onSpeakingDone()
                     })
                     ttsReady = true
                 }
@@ -87,11 +67,40 @@ class VoiceManager(
         }
     }
 
+    private fun configureExpressiveHindiVoice(engine: TextToSpeech) {
+        val hiIn = Locale.forLanguageTag("hi-IN")
+        val langResult = engine.setLanguage(hiIn)
+        if (langResult == TextToSpeech.LANG_MISSING_DATA || langResult == TextToSpeech.LANG_NOT_SUPPORTED) {
+            val enIn = Locale.forLanguageTag("en-IN")
+            val enResult = engine.setLanguage(enIn)
+            if (enResult == TextToSpeech.LANG_MISSING_DATA || enResult == TextToSpeech.LANG_NOT_SUPPORTED) {
+                engine.setLanguage(Locale.US)
+            }
+        }
+        engine.setPitch(1.08f)
+        engine.setSpeechRate(1.05f)
+        pickBestFemaleHindiVoice(engine.voices.orEmpty())?.let { engine.voice = it }
+    }
+
+    private fun pickBestFemaleHindiVoice(voices: Set<Voice>): Voice? {
+        val candidates = voices.filter { v ->
+            val lang = v.locale?.language?.lowercase(Locale.ROOT).orEmpty()
+            lang == "hi" && !v.features.orEmpty().contains(TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED)
+        }
+        if (candidates.isEmpty()) return null
+        return candidates.maxByOrNull { v ->
+            val name = v.name.lowercase(Locale.ROOT)
+            var score = v.quality
+            if (name.contains("female") || name.contains("hia") || name.contains("hic") || name.contains("hie")) score += 400
+            if (name.contains("neural") || name.contains("wavenet") || v.isNetworkConnectionRequired) score += 150
+            if (v.locale?.country.equals("IN", ignoreCase = true)) score += 100
+            score
+        }
+    }
+
     fun startListening() {
-        val speech = recognizer
-        if (speech == null) {
-            onFailure("Is phone par speech recognition available nahi hai")
-            return
+        val speech = recognizer ?: run {
+            onFailure("Is phone par speech recognition available nahi hai"); return
         }
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
@@ -102,16 +111,16 @@ class VoiceManager(
     }
 
     fun speak(text: String) {
+        externalSynthesizer?.let { it.speak(text, onSpeakingDone); return }
         val engine = tts
-        if (!ttsReady || engine == null) {
-            onSpeakingDone()
-            return
-        }
+        if (!ttsReady || engine == null) { onSpeakingDone(); return }
         engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, "lyra-${System.nanoTime()}")
     }
 
     fun release() {
         recognizer?.destroy()
+        externalSynthesizer?.stop()
+        externalSynthesizer?.release()
         tts?.stop()
         tts?.shutdown()
     }
