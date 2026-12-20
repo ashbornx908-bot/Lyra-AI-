@@ -1,0 +1,85 @@
+package com.lyra.assistant
+
+import android.content.Context
+import android.media.MediaPlayer
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+import java.io.File
+import java.io.FileOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
+
+class ElevenLabsSynthesizer(private val context: Context) {
+
+    companion object {
+        const val DEFAULT_VOICE_ID = "RABOvaPec1ymXz02oDQi" // Anika
+        private const val MODEL_ID = "eleven_multilingual_v2"
+    }
+
+    private var mediaPlayer: MediaPlayer? = null
+
+    suspend fun speak(text: String, onDone: () -> Unit = {}) = withContext(Dispatchers.IO) {
+        val prefs = context.getSharedPreferences("lyra_prefs", Context.MODE_PRIVATE)
+        val apiKey = prefs.getString("elevenlabs_api_key", "") ?: ""
+        val voiceId = prefs.getString("elevenlabs_voice_id", DEFAULT_VOICE_ID) ?: DEFAULT_VOICE_ID
+
+        if (apiKey.isBlank()) {
+            onDone()
+            return@withContext
+        }
+
+        try {
+            val url = URL("https://api.elevenlabs.io/v1/text-to-speech/$voiceId")
+            val conn = (url.openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                setRequestProperty("xi-api-key", apiKey)
+                setRequestProperty("Content-Type", "application/json")
+                setRequestProperty("Accept", "audio/mpeg")
+                doOutput = true
+            }
+
+            val body = JSONObject().apply {
+                put("text", text)
+                put("model_id", MODEL_ID)
+                put("voice_settings", JSONObject().apply {
+                    put("stability", 0.45)
+                    put("similarity_boost", 0.78)
+                    put("style", 0.20)
+                    put("use_speaker_boost", true)
+                })
+            }
+
+            conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+
+            if (conn.responseCode in 200..299) {
+                val tempFile = File(context.cacheDir, "lyra_reply.mp3")
+                conn.inputStream.use { input ->
+                    FileOutputStream(tempFile).use { output ->
+                        input.copyTo(output)
+                    }
+                }
+                withContext(Dispatchers.Main) {
+                    mediaPlayer?.release()
+                    mediaPlayer = MediaPlayer().apply {
+                        setDataSource(tempFile.absolutePath)
+                        setOnCompletionListener { onDone() }
+                        prepare()
+                        start()
+                    }
+                }
+            } else {
+                onDone()
+            }
+            conn.disconnect()
+        } catch (e: Exception) {
+            onDone()
+        }
+    }
+
+    fun stop() {
+        mediaPlayer?.stop()
+        mediaPlayer?.release()
+        mediaPlayer = null
+    }
+}
