@@ -1,5 +1,7 @@
 package com.lyra.assistant.ui
 
+import com.lyra.assistant.ElevenLabsSynthesizer
+
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -40,6 +42,7 @@ class LyraViewModel(application: Application) : AndroidViewModel(application) {
 
     private val voice = VoiceManager(
         context = application,
+        externalSynthesizer = ElevenLabsSynthesizer(application),
         onSpeechResult = { text -> handleUserText(text) },
         onFailure = { message ->
             _notice.value = message
@@ -65,6 +68,14 @@ class LyraViewModel(application: Application) : AndroidViewModel(application) {
         brain = makeBrain(trimmed)
         _hasKey.value = true
     }
+
+    fun saveElevenLabsKey(key: String) {
+        val trimmed = key.trim()
+        if (trimmed.isEmpty()) return
+        keyStore.saveElevenLabsKey(trimmed)
+    }
+
+    fun getElevenLabsKey(): String = keyStore.getElevenLabsKey() ?: ""
 
     fun clearNotice() {
         _notice.value = null

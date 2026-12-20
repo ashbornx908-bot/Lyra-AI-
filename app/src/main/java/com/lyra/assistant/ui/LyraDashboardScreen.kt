@@ -407,22 +407,25 @@ private fun MicOrb(onClick: () -> Unit) {
 }
 
 @Composable
-private fun SettingsDialog(overlayRunning: Boolean, onDismiss: () -> Unit, onSaveKey: (String) -> Unit, onToggleOverlay: () -> Unit) {
+private fun SettingsDialog(overlayRunning: Boolean, onDismiss: () -> Unit, onSaveKey: (String) -> Unit, onSaveElevenLabsKey: (String) -> Unit = {}, onToggleOverlay: () -> Unit) {
     var key by remember { mutableStateOf("") }
+    var elevenKey by remember { mutableStateOf("") }
     AlertDialog(
         onDismissRequest = onDismiss, title = { Text("Settings") },
         text = {
             Column {
                 Text("Gemini API key Google AI Studio se lo aur yahan paste karo. Ye phone ke private app storage mein save hogi.", style = MaterialTheme.typography.bodyMedium, color = LyraMuted)
                 Spacer(Modifier.height(12.dp))
-                OutlinedTextField(value = key, onValueChange = { key = it }, singleLine = true, label = { Text("API key") })
+                OutlinedTextField(value = key, onValueChange = { key = it }, singleLine = true, label = { Text("Gemini API key") })
+            Spacer(Modifier.height(10.dp))
+            OutlinedTextField(value = elevenKey, onValueChange = { elevenKey = it }, singleLine = true, label = { Text("ElevenLabs API key (Anika)") })
                 Spacer(Modifier.height(12.dp))
                 OutlinedButton(onClick = onToggleOverlay, shape = RoundedCornerShape(50)) {
                     Text(if (overlayRunning) "Stop Live Orb" else "Launch Live Orb", color = LyraText)
                 }
             }
         },
-        confirmButton = { TextButton(onClick = { if (key.isNotBlank()) onSaveKey(key.trim()) }) { Text("Save key") } },
+        confirmButton = { TextButton(onClick = { if (key.isNotBlank()) onSaveKey(key.trim()); if (elevenKey.isNotBlank()) onSaveElevenLabsKey(elevenKey.trim()) }) { Text("Save key") } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Close") } }
     )
 }
