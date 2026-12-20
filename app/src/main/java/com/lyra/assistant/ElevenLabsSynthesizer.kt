@@ -31,6 +31,7 @@ class ElevenLabsSynthesizer(private val context: Context) : SpeechSynthesizer {
         val voiceId = prefs.getString("elevenlabs_voice_id", DEFAULT_VOICE_ID) ?: DEFAULT_VOICE_ID
 
         if (apiKey.isBlank()) {
+            Toast.makeText(context, "ElevenLabs API key missing in app settings!", Toast.LENGTH_LONG).show()
             onDone()
             return
         }
