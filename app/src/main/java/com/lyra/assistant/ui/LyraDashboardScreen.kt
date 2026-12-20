@@ -187,10 +187,18 @@ fun LyraDashboardScreen(
     }
 
     if (showSettings) {
+        val ctx = LocalContext.current
         SettingsDialog(
             overlayRunning = overlayRunning,
             onDismiss = { showSettings = false },
             onSaveKey = { key -> onSaveApiKey(key); showSettings = false },
+            onSaveElevenLabsKey = { eleven ->
+                ctx.getSharedPreferences("lyra_prefs", Context.MODE_PRIVATE)
+                    .edit()
+                    .putString("elevenlabs_api_key", eleven.trim())
+                    .commit()
+                showSettings = false
+            },
             onToggleOverlay = onOrbToggleClick
         )
     }
