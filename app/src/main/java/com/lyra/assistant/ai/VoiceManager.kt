@@ -127,13 +127,9 @@ class VoiceManager(
 
     private fun cleanForTts(raw: String): String {
         return raw
-            .replace(Regex("\[[A-Z_]+\]"), "")
-            .replace(Regex("[\p{So}\p{Cn}]+"), "")
-            .replace(Regex("\s+"), " ")
-            .trim()
-    }\\p{Cn}\\uD83C-\\uDBFF\\uDC00-\\uDFFF]+"), "")
+            .replace(Regex("\\[[A-Z_]+\\]"), "")
+            .replace(Regex("[\\p{So}\\p{Cn}]+"), "")
             .replace(Regex("\\s+"), " ")
             .trim()
     }
-
 }
