@@ -111,12 +111,6 @@ class VoiceManager(
     }
 
     fun speak(text: String) {
-        externalSynthesizer?.let {
-            try {
-                it.speak(cleanForTts(text), onSpeakingDone)
-                return
-            } catch (_: Exception) {}
-        }
         val engine = tts
         if (!ttsReady || engine == null) { onSpeakingDone(); return }
         engine.speak(cleanForTts(text), TextToSpeech.QUEUE_FLUSH, null, "lyra-${System.nanoTime()}")
