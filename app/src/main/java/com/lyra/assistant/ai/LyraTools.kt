@@ -18,6 +18,13 @@ object LyraTools {
         .put(def("open_video_editor", "Open an installed video editing app (CapCut, VN, InShot, KineMaster, YouTube Create, etc.).", JSONObject().put("editor_name", prop("STRING", "Preferred video editor name (optional).")), emptyList()))
         .put(def("generate_in_chatgpt", "Open ChatGPT with a pre-filled prompt.", JSONObject().put("prompt", prop("STRING", "Prompt to send to ChatGPT.")), listOf("prompt")))
         .put(def("take_screenshot", "Capture a screenshot using Lyra Accessibility Service.", JSONObject(), emptyList()))
+            .put(def("open_website", "Open any website URL in the browser.", JSONObject().put("url", prop("STRING", "Full website URL starting with https://")), listOf("url")))
+            .put(def("read_screen", "Read all visible text, buttons, links, and input fields on the current app or website screen.", JSONObject(), emptyList()))
+            .put(def("click_text", "Click any button, link, or visible text on the current app or website screen.", JSONObject().put("text", prop("STRING", "Exact or partial text/label to click.")), listOf("text")))
+            .put(def("type_text", "Type text into the currently focused input box or search field.", JSONObject().put("text", prop("STRING", "Text to type.")), listOf("text")))
+            .put(def("scroll_screen", "Scroll the current app or website screen up or down.", JSONObject().put("direction", prop("STRING", "up or down")), listOf("direction")))
+            .put(def("press_back", "Press the Android Back button.", JSONObject(), emptyList()))
+            .put(def("press_home", "Press the Android Home button.", JSONObject(), emptyList()))
 
     private fun prop(type: String, desc: String) = JSONObject().put("type", type).put("description", desc)
     private fun def(name: String, desc: String, props: JSONObject, req: List<String>): JSONObject {
