@@ -1,5 +1,7 @@
 package com.lyra.assistant.ui
 
+import com.lyra.assistant.actions.PhoneActions
+
 import com.lyra.assistant.ElevenLabsSynthesizer
 
 import android.app.Application
@@ -97,6 +99,13 @@ class LyraViewModel(application: Application) : AndroidViewModel(application) {
     private fun handleUserText(text: String) {
         if (text.isBlank()) {
             setState(LyraState.IDLE)
+            return
+        }
+        val actionReply = PhoneActions.tryExecute(appContext, text)
+        if (actionReply != null) {
+            _lastReply.value = actionReply
+            setState(LyraState.SPEAKING)
+            voice.speak(actionReply)
             return
         }
         val currentBrain = brain
