@@ -53,7 +53,15 @@ import androidx.core.content.ContextCompat
 import com.lyra.assistant.R
 import com.lyra.assistant.automation.LyraAccessibilityService
 
-fun accessibilityGranted(): Boolean = LyraAccessibilityService.instance != null
+fun accessibilityGranted(context: Context? = null): Boolean {
+    if (LyraAccessibilityService.instance != null) return true
+    if (context == null) return false
+    val enabled = Settings.Secure.getString(
+        context.contentResolver,
+        Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+    ) ?: return false
+    return enabled.contains(context.packageName, ignoreCase = true)
+}
 
 fun overlayGranted(context: Context): Boolean = Settings.canDrawOverlays(context)
 
@@ -62,13 +70,13 @@ fun micGranted(context: Context): Boolean =
         PackageManager.PERMISSION_GRANTED
 
 fun allPermissionsGranted(context: Context): Boolean =
-    accessibilityGranted() && overlayGranted(context) && micGranted(context)
+    accessibilityGranted(context) && overlayGranted(context) && micGranted(context)
 
 @Composable
 fun SetupScreen(refreshKey: Int, onLaunch: () -> Unit) {
     val context = LocalContext.current
     val micLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
-    val accessible = remember(refreshKey) { accessibilityGranted() }
+    val accessible = remember(refreshKey) { accessibilityGranted(context) }
     val overlay = remember(refreshKey) { overlayGranted(context) }
     val mic = remember(refreshKey) { micGranted(context) }
     val images = remember(refreshKey) { imagesGranted(context) }
