@@ -27,6 +27,15 @@ import com.lyra.assistant.ui.allPermissionsGranted
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
+        try {
+            val wakeIntent = android.content.Intent(this, com.lyra.assistant.voice.WakeWordService::class.java)
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+                startForegroundService(wakeIntent)
+            } else {
+                startService(wakeIntent)
+            }
+        } catch (_: Exception) {}
         setContent {
             LyraTheme {
                 Surface(
