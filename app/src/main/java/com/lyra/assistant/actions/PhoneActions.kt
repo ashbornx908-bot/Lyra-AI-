@@ -78,7 +78,7 @@ object PhoneActions {
 
         // --- Search YouTube / Google ---
         if (lower.startsWith("search youtube for ") || lower.startsWith("youtube par search ")) {
-            val query = text.replaceFirst(Regex("(?i)(search youtube for|youtube par search)\s+"), "").trim()
+            val query = text.replaceFirst(Regex("(?i)(search youtube for|youtube par search)\\s+"), "").trim()
             if (query.isNotEmpty()) {
                 val i = Intent(Intent.ACTION_SEARCH).apply {
                     setPackage("com.google.android.youtube")
@@ -88,7 +88,7 @@ object PhoneActions {
             }
         }
         if (lower.startsWith("search google for ") || lower.startsWith("google par search ") || lower.startsWith("search for ")) {
-            val query = text.replaceFirst(Regex("(?i)(search google for|google par search|search for)\s+"), "").trim()
+            val query = text.replaceFirst(Regex("(?i)(search google for|google par search|search for)\\s+"), "").trim()
             if (query.isNotEmpty()) {
                 val i = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/search?q=" + Uri.encode(query)))
                 return openIntent(context, i, "Google par '$query' search kar rahi hoon.")
@@ -97,7 +97,7 @@ object PhoneActions {
 
         // --- Accessibility UI Click by Text (works in ANY app) ---
         if (lower.startsWith("click ") || lower.startsWith("tap ") || lower.startsWith("press ")) {
-            val target = text.replaceFirst(Regex("(?i)(click|tap|press)\s+"), "").trim()
+            val target = text.replaceFirst(Regex("(?i)(click|tap|press)\\s+"), "").trim()
             if (target.isNotEmpty()) {
                 if (acc != null) {
                     val ok = acc.clickByText(target)
