@@ -1,6 +1,7 @@
 package com.lyra.assistant.ui
 
 import com.lyra.assistant.actions.PhoneActions
+import com.lyra.assistant.actions.ScreenAgent
 
 import com.lyra.assistant.ElevenLabsSynthesizer
 
@@ -117,7 +118,14 @@ class LyraViewModel(application: Application) : AndroidViewModel(application) {
         setState(LyraState.THINKING)
         viewModelScope.launch {
             try {
-                val reply = currentBrain.reply(text)
+                val lowerText = text.lowercase()
+                val isMultiStepTask = (lowerText.contains(" and ") || lowerText.contains(" aur ") || lowerText.contains(" phir ")) &&
+                    (lowerText.contains("open ") || lowerText.contains("play ") || lowerText.contains("send ") || lowerText.contains("search ") || lowerText.contains("tap ") || lowerText.contains("click ") || lowerText.contains("scroll "))
+                val reply = if (isMultiStepTask) {
+                    ScreenAgent.runGoal(appContext, text) { prompt -> currentBrain.reply(prompt) }
+                } else {
+                    currentBrain.reply(text)
+                }
                 _lastReply.value = reply
                 _lastImage.value = LastImageStore.get(appContext)
                 setState(LyraState.SPEAKING)
