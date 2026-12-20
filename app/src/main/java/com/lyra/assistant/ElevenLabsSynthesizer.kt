@@ -2,6 +2,7 @@ package com.lyra.assistant
 
 import android.content.Context
 import android.media.MediaPlayer
+import android.widget.Toast
 import com.lyra.assistant.ai.SpeechSynthesizer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -75,11 +76,18 @@ class ElevenLabsSynthesizer(private val context: Context) : SpeechSynthesizer {
                         }
                     }
                 } else {
-                    withContext(Dispatchers.Main) { onDone() }
+                    val code = conn.responseCode
+                    withContext(Dispatchers.Main) {
+                        Toast.makeText(context, "ElevenLabs error: HTTP $code", Toast.LENGTH_LONG).show()
+                        onDone()
+                    }
                 }
                 conn.disconnect()
             } catch (e: Exception) {
-                withContext(Dispatchers.Main) { onDone() }
+                withContext(Dispatchers.Main) {
+                        Toast.makeText(context, "ElevenLabs failed: ${e.message}", Toast.LENGTH_LONG).show()
+                        onDone()
+                    }
             }
         }
     }
