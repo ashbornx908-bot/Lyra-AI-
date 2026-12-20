@@ -1,6 +1,8 @@
 package com.lyra.assistant.actions
 
+import android.app.SearchManager
 import android.content.Context
+import android.provider.MediaStore
 import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
@@ -74,6 +76,33 @@ object PhoneActions {
         }
         if (lower.contains("accessibility")) {
             return openIntent(context, Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS), "Accessibility settings khol diya. Wahan Lyra enable kar do.")
+        }
+
+        // --- Spotify / Music Auto-Play ---
+        if (lower.contains("spotify") && (lower.contains("play") || lower.contains("bajao") || lower.contains("chalao"))) {
+            val isRandom = lower.contains("random") || lower.contains("any song") || lower.contains("koi bhi")
+            val query = if (isRandom) {
+                "top hits"
+            } else {
+                text.replaceFirst(Regex("(?i).*?(play|bajao|chalao)\\s+"), "")
+                    .replace(Regex("(?i)\\s*(on|in|par)\\s+spotify.*"), "")
+                    .trim()
+                    .ifEmpty { "top hits" }
+            }
+            val intent = Intent(MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH).apply {
+                setPackage("com.spotify.music")
+                putExtra(MediaStore.EXTRA_MEDIA_FOCUS, "vnd.android.cursor.item/*")
+                putExtra(SearchManager.QUERY, query)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            return try {
+                context.startActivity(intent)
+                "Spotify par '$query' play kar rahi hoon!"
+            } catch (e: Exception) {
+                // Fallback: just open Spotify search URI
+                val searchIntent = Intent(Intent.ACTION_VIEW, Uri.parse("spotify:search:" + Uri.encode(query)))
+                openIntent(context, searchIntent, "Spotify par '$query' khol diya.")
+            }
         }
 
         // --- Search YouTube / Google ---
