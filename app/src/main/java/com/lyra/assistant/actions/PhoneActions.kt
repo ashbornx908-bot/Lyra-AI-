@@ -132,7 +132,9 @@ object PhoneActions {
                     val ok = acc.clickByText(target)
                     return if (ok) "'$target' par click kar diya." else "Screen par '$target' nahi mila."
                 }
-                return "Click karne ke liye Accessibility mein Lyra enable karo."
+                // Service not enabled: open settings and tell the user exactly what to do
+                ScreenAgent.ensureAccessibilityEnabled(context)
+                return "Click karne ke liye Accessibility service chahiye. Maine Accessibility settings khol diye — wahan Lyra enable karo, phir dobara try karo."
             }
         }
 

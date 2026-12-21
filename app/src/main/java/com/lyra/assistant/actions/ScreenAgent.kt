@@ -2,10 +2,25 @@ package com.lyra.assistant.actions
 
 import android.accessibilityservice.AccessibilityService
 import android.content.Context
+import android.content.Intent
+import android.provider.Settings
 import kotlinx.coroutines.delay
 import org.json.JSONObject
 
 object ScreenAgent {
+
+    /**
+     * Ensures Lyra's AccessibilityService is enabled. If not, opens the system
+     * Accessibility settings so the user can turn Lyra on.
+     * Returns true when the service instance is currently active.
+     */
+    fun ensureAccessibilityEnabled(context: Context): Boolean {
+        if (LyraAccessibilityService.instance != null) return true
+        context.startActivity(
+            Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        )
+        return false
+    }
 
     /**
      * Runs a multi-step automation loop on any app using LyraAccessibilityService + Gemini.
@@ -17,8 +32,9 @@ object ScreenAgent {
         maxSteps: Int = 8,
         askAi: suspend (String) -> String
     ): String {
-        val acc = LyraAccessibilityService.instance
-            ?: return "Task automation ke liye pehle Settings > Accessibility mein Lyra ON karo."
+        if (!ensureAccessibilityEnabled(context)) {
+            return "Accessibility service band hai — maine Accessibility settings khol diye. Wahan Lyra enable karo, phir dobara try karo."
+        }
 
         val history = mutableListOf<String>()
 
