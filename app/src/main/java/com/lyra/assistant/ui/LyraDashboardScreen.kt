@@ -277,7 +277,7 @@ fun LyraDashboardScreen(
             title = "Yaadein", fileName = "lyra_yaadein.txt", initialText = yaadeinText,
             onSave = { text ->
                 yaadeinText = text
-                launch {
+                kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
                     withContext(Dispatchers.IO) {
                         File(context.filesDir, "lyra_yaadein.txt").writeText(text)
                     }
