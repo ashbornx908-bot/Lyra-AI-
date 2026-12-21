@@ -51,10 +51,6 @@ class MainActivity : ComponentActivity() {
                     var refreshKey by remember { mutableIntStateOf(0) }
                     var showSetup by remember { mutableStateOf(!allPermissionsGranted(context)) }
 
-                    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
-                        refreshKey += 1
-                    }
-
                     val vm: LyraViewModel = viewModel()
                     val state by vm.state.collectAsState()
                     val hasKey by vm.hasKey.collectAsState()
