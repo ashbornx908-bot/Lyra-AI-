@@ -1,5 +1,7 @@
 package com.lyra.assistant.ui
 
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import android.Manifest
 import android.content.Context
 import android.content.Intent
