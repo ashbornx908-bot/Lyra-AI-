@@ -71,13 +71,13 @@ class LyraOverlayService : Service() {
         override fun onEndOfSpeech() {}
         override fun onError(error: Int) {
             LyraOverlayBus.state.value = LyraState.IDLE
-            sessionChannel.tryOffer(SessionOutcome.Failed(error))
+            sessionChannel.trySend(SessionOutcome.Failed(error))
         }
 
         override fun onResults(results: Bundle?) {
             LyraOverlayBus.state.value = LyraState.IDLE
             handleRecognizedResult(results)
-            sessionChannel.tryOffer(SessionOutcome.Spoken)
+            sessionChannel.trySend(SessionOutcome.Spoken)
         }
 
         override fun onPartialResults(partialResults: Bundle?) {}
@@ -335,7 +335,7 @@ class LyraOverlayService : Service() {
         listeningJob?.cancel()
         listeningJob = null
         // Unblock a receive() waiting on the previous session so the loop can exit.
-        sessionChannel.tryOffer(SessionOutcome.Spoken)
+        sessionChannel.trySend(SessionOutcome.Spoken)
         stopRecognizerSession()
         LyraOverlayBus.state.value = LyraState.IDLE
     }
@@ -343,7 +343,7 @@ class LyraOverlayService : Service() {
     private fun startRecognizerSession() {
         stopRecognizerSession()
         if (!SpeechRecognizer.isRecognitionAvailable(this)) {
-            sessionChannel.tryOffer(SessionOutcome.Failed(SpeechRecognizer.ERROR_CLIENT))
+            sessionChannel.trySend(SessionOutcome.Failed(SpeechRecognizer.ERROR_CLIENT))
             return
         }
         recognizer = SpeechRecognizer.createSpeechRecognizer(this).apply {
@@ -360,7 +360,7 @@ class LyraOverlayService : Service() {
             recognizer?.startListening(intent)
         } catch (e: Exception) {
             LyraOverlayBus.state.value = LyraState.IDLE
-            sessionChannel.tryOffer(SessionOutcome.Failed(SpeechRecognizer.ERROR_CLIENT))
+            sessionChannel.trySend(SessionOutcome.Failed(SpeechRecognizer.ERROR_CLIENT))
         }
     }
 

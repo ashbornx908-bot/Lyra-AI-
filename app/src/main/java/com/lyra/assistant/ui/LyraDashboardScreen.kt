@@ -13,9 +13,7 @@ import android.provider.MediaStore
 import android.provider.Settings
 import android.widget.Toast
 import android.widget.VideoView
-import androidx.compose.foundation.clickable.clickable
-import androidx.compose.foundation.focus.FocusRequester
-import androidx.compose.foundation.focus.focusRequester
+import androidx.compose.foundation.clickable
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import java.io.File
