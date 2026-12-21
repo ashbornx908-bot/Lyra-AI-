@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">Lyra</string>
+    <string name="app_name">Pocket Jarvis</string>
     <string name="accessibility_description">Lets Lyra read the screen and perform taps and typing when you ask her to.</string>
 </resources>
