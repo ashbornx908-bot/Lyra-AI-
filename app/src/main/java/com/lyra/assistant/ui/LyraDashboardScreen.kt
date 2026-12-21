@@ -11,8 +11,8 @@ import android.provider.Settings
 import android.widget.Toast
 import android.widget.VideoView
 import androidx.compose.foundation.clickable.clickable
-import androidx.compose.foundation.focus.FocusRequester
-import androidx.compose.foundation.focus.focusRequester
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import java.io.File
@@ -84,6 +84,7 @@ fun LyraDashboardScreen(
     var showMood by remember { mutableStateOf(false) }
     var journalText by remember { mutableStateOf("") }
     var yaadeinText by remember { mutableStateOf("") }
+    val scope = rememberCoroutineScope()
     val now = Calendar.getInstance()
     val context = LocalContext.current
     val chatFocus = remember { FocusRequester() }
@@ -260,7 +261,7 @@ fun LyraDashboardScreen(
             title = "Journal", fileName = "lyra_journal.txt", initialText = journalText,
             onSave = { text ->
                 journalText = text
-                launch {
+                scope.launch {
                     withContext(Dispatchers.IO) {
                         File(context.filesDir, "lyra_journal.txt").writeText(text)
                     }
@@ -274,7 +275,7 @@ fun LyraDashboardScreen(
             title = "Yaadein", fileName = "lyra_yaadein.txt", initialText = yaadeinText,
             onSave = { text ->
                 yaadeinText = text
-                launch {
+                scope.launch {
                     withContext(Dispatchers.IO) {
                         File(context.filesDir, "lyra_yaadein.txt").writeText(text)
                     }
