@@ -278,9 +278,7 @@ fun LyraDashboardScreen(
             onSave = { text ->
                 yaadeinText = text
                 kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
-                    withContext(Dispatchers.IO) {
                         File(context.filesDir, "lyra_yaadein.txt").writeText(text)
-                    }
                 }
             },
             onDismiss = { showYaadein = false }
