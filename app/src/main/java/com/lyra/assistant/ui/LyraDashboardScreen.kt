@@ -305,7 +305,7 @@ fun LyraDashboardScreen(
 
 private fun openNotificationSettings(context: Context) {
     try {
-        context.startActivity(Intent(Settings.ACTION_NOTIFICATION_MANAGER_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     } catch (_: Exception) {
         Toast.makeText(context, "Notification settings nahi khuli", Toast.LENGTH_SHORT).show()
     }
