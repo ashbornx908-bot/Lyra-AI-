@@ -62,6 +62,17 @@ class MainActivity : ComponentActivity() {
                     val notice by vm.notice.collectAsState()
                     val lastImage by vm.lastImage.collectAsState()
                     val overlayRunning by LyraOverlayBus.running.collectAsState()
+                    var lastVoiceText by remember { mutableStateOf<String?>(null) }
+
+                    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+                        refreshKey += 1
+                        val spoken = intent.getStringExtra("extra_voice_text")?.trim()
+                        if (spoken.isNotBlank() && spoken != lastVoiceText) {
+                            lastVoiceText = spoken
+                            intent.removeExtra("extra_voice_text")
+                            vm.sendText(spoken)
+                        }
+                    }
 
                     if (showSetup) {
                         SetupScreen(

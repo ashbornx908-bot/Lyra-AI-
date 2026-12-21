@@ -6,10 +6,18 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.provider.MediaStore
 import android.provider.Settings
+import android.widget.Toast
 import android.widget.VideoView
+import androidx.compose.foundation.clickable.clickable
+import androidx.compose.foundation.focus.FocusRequester
+import androidx.compose.foundation.focus.focusRequester
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import java.io.File
+import kotlin.io.readText
+import kotlin.io.writeText
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
@@ -35,6 +43,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import com.lyra.assistant.R
+import com.lyra.assistant.actions.LyraAccessibilityService
 import com.lyra.assistant.overlay.LyraOverlayService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -69,8 +78,38 @@ fun LyraDashboardScreen(
     var input by remember { mutableStateOf("") }
     var showSettings by remember { mutableStateOf(!hasKey) }
     var pendingOrbStart by remember { mutableStateOf(false) }
+    var showJournal by remember { mutableStateOf(false) }
+    var showYaadein by remember { mutableStateOf(false) }
+    var showMausam by remember { mutableStateOf(false) }
+    var showMood by remember { mutableStateOf(false) }
+    var journalText by remember { mutableStateOf("") }
+    var yaadeinText by remember { mutableStateOf("") }
     val now = Calendar.getInstance()
     val context = LocalContext.current
+    val chatFocus = remember { FocusRequester() }
+
+    val pickImageLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        result.data?.data?.let { uri ->
+            Toast.makeText(context, "Scan: image selected ($uri)", Toast.LENGTH_LONG).show()
+        } ?: run {
+            Toast.makeText(context, "Scan: koi image nahi chuni gayi", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    val onGaaneClick = { onSendText("Spotify par gaana bajaao") }
+    val onPadhaiClick = { onSendText("Padhai (study mode) shuru karo aur mujhe guide karo") }
+    val onJournalClick = { showJournal = true }
+    val onYaadeinClick = { showYaadein = true }
+    val onMausamClick = { showMausam = true }
+    val onMoodClick = { showMood = true }
+    val onScanClick = {
+        val pickIntent = Intent(Intent.ACTION_PICK, MediaStore.Images.Media.EXTERNAL_CONTENT_URI).apply {
+            type = "image/*"
+        }
+        pickImageLauncher.launch(pickIntent)
+    }
+    val onChatClick = { chatFocus.requestFocus() }
+    val onBellClick = { openNotificationSettings(context) }
 
     val micPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -109,10 +148,21 @@ fun LyraDashboardScreen(
         if (notice != null) { delay(4000); onNoticeShown() }
     }
 
+    LaunchedEffect(Unit) {
+        val journalFile = File(context.filesDir, "lyra_journal.txt")
+        if (journalFile.exists()) {
+            journalText = withContext(Dispatchers.IO) { journalFile.readText() }
+        }
+        val yaadeinFile = File(context.filesDir, "lyra_yaadein.txt")
+        if (yaadeinFile.exists()) {
+            yaadeinText = withContext(Dispatchers.IO) { yaadeinFile.readText() }
+        }
+    }
+
     Column(
         modifier = Modifier.fillMaxSize().background(Color.Black).drawBehind { drawGrid() }
     ) {
-        TopBar(onMenuClick = { showSettings = true })
+        TopBar(onMenuClick = { showSettings = true }, onBellClick = onBellClick)
 
         Column(
             modifier = Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 20.dp),
@@ -174,22 +224,23 @@ fun LyraDashboardScreen(
                 }
             }
 
-            QuickActionRow()
+            QuickActionRow(onGaane = onGaaneClick, onPadhai = onPadhaiClick, onJournal = onJournalClick)
             Spacer(Modifier.height(16.dp))
-            InfoCardRow(now)
+            InfoCardRow(now, onMausam = onMausamClick, onMood = onMoodClick)
             Spacer(Modifier.height(16.dp))
         }
 
         ChatInputBar(value = input, onValueChange = { input = it }, onSend = {
             if (input.isNotBlank()) { onSendText(input); input = "" }
-        })
-        BottomNavBar(onMicClick = onMicClick)
+        }, focusRequester = chatFocus)
+        BottomNavBar(onMicClick = onMicClick, onScan = onScanClick, onYaadein = onYaadeinClick, onChat = onChatClick)
     }
 
     if (showSettings) {
         val ctx = LocalContext.current
         SettingsDialog(
             overlayRunning = overlayRunning,
+            accessibilityOn = LyraAccessibilityService.instance != null,
             onDismiss = { showSettings = false },
             onSaveKey = { key -> onSaveApiKey(key); showSettings = false },
             onSaveElevenLabsKey = { eleven ->
@@ -199,8 +250,64 @@ fun LyraDashboardScreen(
                     .commit()
                 showSettings = false
             },
-            onToggleOverlay = onOrbToggleClick
+            onToggleOverlay = onOrbToggleClick,
+            onOpenAccessibility = { openAccessibilitySettings(ctx) }
         )
+    }
+
+    if (showJournal) {
+        LocalNoteDialog(
+            title = "Journal", fileName = "lyra_journal.txt", initialText = journalText,
+            onSave = { text ->
+                journalText = text
+                launch {
+                    withContext(Dispatchers.IO) {
+                        File(context.filesDir, "lyra_journal.txt").writeText(text)
+                    }
+                }
+            },
+            onDismiss = { showJournal = false }
+        )
+    }
+    if (showYaadein) {
+        LocalNoteDialog(
+            title = "Yaadein", fileName = "lyra_yaadein.txt", initialText = yaadeinText,
+            onSave = { text ->
+                yaadeinText = text
+                launch {
+                    withContext(Dispatchers.IO) {
+                        File(context.filesDir, "lyra_yaadein.txt").writeText(text)
+                    }
+                }
+            },
+            onDismiss = { showYaadein = false }
+        )
+    }
+    if (showMausam) {
+        MausamDialog(
+            onDismiss = { showMausam = false },
+            onSearchWeather = {
+                showMausam = false
+                context.startActivity(
+                    Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/search?q=mausam+forecast"))
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                )
+            }
+        )
+    }
+    if (showMood) {
+        MoodDialog(
+            onDismiss = { showMood = false },
+            onShare = { showMood = false; onSendText("Mujhe apna mood share karna hai, Lyra.") }
+        )
+    }
+}
+
+private fun openNotificationSettings(context: Context) {
+    try {
+        context.startActivity(Intent(Settings.ACTION_NOTIFICATION_MANAGER_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    } catch (_: Exception) {
+        Toast.makeText(context, "Notification settings nahi khuli", Toast.LENGTH_SHORT).show()
     }
 }
 
@@ -208,6 +315,12 @@ private fun openOverlaySettings(context: Context) {
     context.startActivity(
         Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${context.packageName}"))
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    )
+}
+
+private fun openAccessibilitySettings(context: Context) {
+    context.startActivity(
+        Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     )
 }
 
@@ -227,7 +340,7 @@ fun greetingFor(hour: Int): String = when {
 }
 
 @Composable
-private fun TopBar(onMenuClick: () -> Unit) {
+private fun TopBar(onMenuClick: () -> Unit, onBellClick: () -> Unit) {
     Row(
         modifier = Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 8.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -239,7 +352,7 @@ private fun TopBar(onMenuClick: () -> Unit) {
             style = MaterialTheme.typography.headlineSmall.copy(brush = Brush.horizontalGradient(listOf(LyraCyan, LyraPurple))),
             fontWeight = FontWeight.Bold
         )
-        IconButton(onClick = { }) { Icon(Icons.Filled.Notifications, contentDescription = "Notifications", tint = LyraText) }
+        IconButton(onClick = onBellClick) { Icon(Icons.Filled.Notifications, contentDescription = "Notifications", tint = LyraText) }
     }
 }
 
@@ -312,8 +425,8 @@ private fun ReplyCard(text: String) {
 }
 
 @Composable
-private fun PillButton(icon: ImageVector, label: String, tint: Color) {
-    Surface(onClick = { }, shape = RoundedCornerShape(50), color = LyraSurface, border = BorderStroke(1.dp, LyraPurple.copy(alpha = 0.4f))) {
+private fun PillButton(icon: ImageVector, label: String, tint: Color, onClick: () -> Unit = { }) {
+    Surface(onClick = onClick, shape = RoundedCornerShape(50), color = LyraSurface, border = BorderStroke(1.dp, LyraPurple.copy(alpha = 0.4f))) {
         Row(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
             Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(18.dp))
             Spacer(Modifier.width(6.dp))
@@ -323,27 +436,27 @@ private fun PillButton(icon: ImageVector, label: String, tint: Color) {
 }
 
 @Composable
-private fun QuickActionRow() {
+private fun QuickActionRow(onGaane: () -> Unit, onPadhai: () -> Unit, onJournal: () -> Unit) {
     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-        PillButton(Icons.Filled.MusicNote, "Gaane", LyraPurple)
-        PillButton(Icons.Filled.MenuBook, "Padhai", Color(0xFF4ADE80))
-        PillButton(Icons.Filled.Edit, "Journal", Color(0xFFF5A623))
+        PillButton(Icons.Filled.MusicNote, "Gaane", LyraPurple, onGaane)
+        PillButton(Icons.Filled.MenuBook, "Padhai", Color(0xFF4ADE80), onPadhai)
+        PillButton(Icons.Filled.Edit, "Journal", Color(0xFFF5A623), onJournal)
     }
 }
 
 @Composable
-private fun InfoCardRow(now: Calendar) {
+private fun InfoCardRow(now: Calendar, onMausam: () -> Unit, onMood: () -> Unit) {
     val dateLabel = SimpleDateFormat("EEE, MMM", Locale.ENGLISH).format(now.time)
     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        InfoCard("Mausam", Icons.Filled.WbCloudy, LyraCyan, "--°", "Coming soon", Modifier.weight(1f))
+        InfoCard("Mausam", Icons.Filled.WbCloudy, LyraCyan, "--°", "Coming soon", Modifier.weight(1f), onMausam)
         InfoCard("Aaj", Icons.Filled.CalendarToday, LyraCyan, now.get(Calendar.DAY_OF_MONTH).toString(), dateLabel, Modifier.weight(1f))
-        InfoCard("Mood", Icons.Filled.Favorite, Color(0xFFFF5C7A), "Sab badhiya", "Coming soon", Modifier.weight(1f))
+        InfoCard("Mood", Icons.Filled.Favorite, Color(0xFFFF5C7A), "Sab badhiya", "Coming soon", Modifier.weight(1f), onMood)
     }
 }
 
 @Composable
-private fun InfoCard(title: String, icon: ImageVector, iconTint: Color, value: String, subtitle: String, modifier: Modifier = Modifier) {
-    Surface(modifier = modifier, shape = RoundedCornerShape(18.dp), color = LyraSurface, border = BorderStroke(1.dp, LyraSurfaceVariant)) {
+private fun InfoCard(title: String, icon: ImageVector, iconTint: Color, value: String, subtitle: String, modifier: Modifier = Modifier, onClick: () -> Unit = { }) {
+    Surface(modifier = modifier, onClick = onClick, shape = RoundedCornerShape(18.dp), color = LyraSurface, border = BorderStroke(1.dp, LyraSurfaceVariant)) {
         Column(modifier = Modifier.padding(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(icon, contentDescription = null, tint = iconTint, modifier = Modifier.size(18.dp))
@@ -358,7 +471,7 @@ private fun InfoCard(title: String, icon: ImageVector, iconTint: Color, value: S
 }
 
 @Composable
-private fun ChatInputBar(value: String, onValueChange: (String) -> Unit, onSend: () -> Unit) {
+private fun ChatInputBar(value: String, onValueChange: (String) -> Unit, onSend: () -> Unit, focusRequester: FocusRequester = FocusRequester()) {
     Surface(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
         shape = RoundedCornerShape(50), color = LyraSurface, border = BorderStroke(1.dp, LyraPurple.copy(alpha = 0.3f))
@@ -366,7 +479,7 @@ private fun ChatInputBar(value: String, onValueChange: (String) -> Unit, onSend:
         Row(modifier = Modifier.padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = { }) { Icon(Icons.Filled.AttachFile, contentDescription = "Attach", tint = LyraMuted) }
             TextField(
-                value = value, onValueChange = onValueChange, modifier = Modifier.weight(1f),
+                value = value, onValueChange = onValueChange, modifier = Modifier.weight(1f).focusRequester(focusRequester),
                 placeholder = { Text("Lyra se kuch bhi poochho...", color = LyraMuted) }, singleLine = true,
                 colors = TextFieldDefaults.colors(
                     focusedContainerColor = Color.Transparent, unfocusedContainerColor = Color.Transparent,
@@ -381,25 +494,25 @@ private fun ChatInputBar(value: String, onValueChange: (String) -> Unit, onSend:
 }
 
 @Composable
-private fun BottomNavBar(onMicClick: () -> Unit) {
+private fun BottomNavBar(onMicClick: () -> Unit, onScan: () -> Unit, onYaadein: () -> Unit, onChat: () -> Unit) {
     Surface(modifier = Modifier.fillMaxWidth(), color = LyraSurface, border = BorderStroke(1.dp, LyraSurfaceVariant)) {
         Row(
             modifier = Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 8.dp, vertical = 8.dp),
             horizontalArrangement = Arrangement.SpaceAround, verticalAlignment = Alignment.CenterVertically
         ) {
             NavItem(Icons.Filled.Home, "Home", selected = true)
-            NavItem(Icons.Filled.CameraAlt, "Scan")
+            NavItem(Icons.Filled.CameraAlt, "Scan", onClick = onScan)
             MicOrb(onClick = onMicClick)
-            NavItem(Icons.Filled.MenuBook, "Yaadein")
-            NavItem(Icons.Filled.ChatBubbleOutline, "Chat")
+            NavItem(Icons.Filled.MenuBook, "Yaadein", onClick = onYaadein)
+            NavItem(Icons.Filled.ChatBubbleOutline, "Chat", onClick = onChat)
         }
     }
 }
 
 @Composable
-private fun NavItem(icon: ImageVector, label: String, selected: Boolean = false) {
+private fun NavItem(icon: ImageVector, label: String, selected: Boolean = false, onClick: () -> Unit = { }) {
     val tint = if (selected) LyraCyan else LyraMuted
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+    Column(modifier = Modifier.clickable(onClick = onClick), horizontalAlignment = Alignment.CenterHorizontally) {
         Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(24.dp))
         Text(text = label, style = MaterialTheme.typography.labelSmall, color = tint)
     }
@@ -415,7 +528,15 @@ private fun MicOrb(onClick: () -> Unit) {
 }
 
 @Composable
-private fun SettingsDialog(overlayRunning: Boolean, onDismiss: () -> Unit, onSaveKey: (String) -> Unit, onSaveElevenLabsKey: (String) -> Unit = {}, onToggleOverlay: () -> Unit) {
+private fun SettingsDialog(
+    overlayRunning: Boolean,
+    accessibilityOn: Boolean,
+    onDismiss: () -> Unit,
+    onSaveKey: (String) -> Unit,
+    onSaveElevenLabsKey: (String) -> Unit = {},
+    onToggleOverlay: () -> Unit,
+    onOpenAccessibility: () -> Unit
+) {
     var key by remember { mutableStateOf("") }
     var elevenKey by remember { mutableStateOf("") }
     AlertDialog(
@@ -425,8 +546,20 @@ private fun SettingsDialog(overlayRunning: Boolean, onDismiss: () -> Unit, onSav
                 Text("Gemini API key Google AI Studio se lo aur yahan paste karo. Ye phone ke private app storage mein save hogi.", style = MaterialTheme.typography.bodyMedium, color = LyraMuted)
                 Spacer(Modifier.height(12.dp))
                 OutlinedTextField(value = key, onValueChange = { key = it }, singleLine = true, label = { Text("Gemini API key") })
-            Spacer(Modifier.height(10.dp))
-            OutlinedTextField(value = elevenKey, onValueChange = { elevenKey = it }, singleLine = true, label = { Text("ElevenLabs API key (Anika)") })
+                Spacer(Modifier.height(10.dp))
+                OutlinedTextField(value = elevenKey, onValueChange = { elevenKey = it }, singleLine = true, label = { Text("ElevenLabs API key (Anika)") })
+                Spacer(Modifier.height(12.dp))
+                Row(modifier = Modifier.fillMaxWidth()) {
+                    OutlinedButton(onClick = onOpenAccessibility, shape = RoundedCornerShape(50)) {
+                        Text("Accessibility Settings", color = LyraText)
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = "Accessibility service ${if (accessibilityOn) "ON" else "OFF"}",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = if (accessibilityOn) Color(0xFF4ADE80) else Color(0xFFFF8A65)
+                    )
+                }
                 Spacer(Modifier.height(12.dp))
                 OutlinedButton(onClick = onToggleOverlay, shape = RoundedCornerShape(50)) {
                     Text(if (overlayRunning) "Stop Live Orb" else "Launch Live Orb", color = LyraText)
@@ -469,4 +602,49 @@ private fun shareImage(context: Context, uri: Uri) {
         type = "image/png"; putExtra(Intent.EXTRA_STREAM, uri); addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
     }
     context.startActivity(Intent.createChooser(send, "Image bhejo").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+}
+
+@Composable
+private fun LocalNoteDialog(title: String, fileName: String, initialText: String, onSave: (String) -> Unit, onDismiss: () -> Unit) {
+    var text by remember(initialText) { mutableStateOf(initialText) }
+    val ctx = LocalContext.current
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title, style = MaterialTheme.typography.titleMedium, color = LyraText) },
+        text = {
+            Column(modifier = Modifier.fillMaxWidth().height(200.dp).padding(horizontal = 8.dp)) {
+                OutlinedTextField(
+                    value = text, onValueChange = { text = it },
+                    label = { Text(title) },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = false,
+                    maxLines = 6
+                )
+            }
+        },
+        confirmButton = { TextButton(onClick = { onSave(text); onDismiss() }) { Text("Save") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Close") } }
+    )
+}
+
+@Composable
+private fun MausamDialog(onDismiss: () -> Unit, onSearchWeather: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Mausam", style = MaterialTheme.typography.titleMedium, color = LyraText) },
+        text = { Text("Live mausam abhi available nahi hai. Google par mausam forecast search karte hain?", style = MaterialTheme.typography.bodyMedium, color = LyraText) },
+        confirmButton = { TextButton(onClick = onSearchWeather) { Text("Search") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Close") } }
+    )
+}
+
+@Composable
+private fun MoodDialog(onDismiss: () -> Unit, onShare: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Mood", style = MaterialTheme.typography.titleMedium, color = LyraText) },
+        text = { Text("Mood tracking jald aa raha hai. Abhi Lyra se apna mood share karte hain?", style = MaterialTheme.typography.bodyMedium, color = LyraText) },
+        confirmButton = { TextButton(onClick = onShare) { Text("Share with Lyra") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Close") } }
+    )
 }

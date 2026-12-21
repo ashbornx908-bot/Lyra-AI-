@@ -3,6 +3,7 @@ package com.lyra.assistant
 import android.content.Context
 import android.media.AudioAttributes
 import android.media.MediaPlayer
+import android.util.Log
 import android.widget.Toast
 import com.lyra.assistant.ai.SpeechSynthesizer
 import kotlinx.coroutines.CoroutineScope
@@ -11,15 +12,18 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import java.io.BufferedReader
 import java.io.File
 import java.io.FileOutputStream
+import java.io.InputStreamReader
 import java.net.HttpURLConnection
 import java.net.URL
+import kotlin.io.readText
 
 class ElevenLabsSynthesizer(private val context: Context) : SpeechSynthesizer {
 
     companion object {
-        const val DEFAULT_VOICE_ID = "ZSmsjFGHDeq7I5MQEsJs" // Anika
+        const val DEFAULT_VOICE_ID = "zSmsjFGHDeq7I5MQEsJs" // Anika
         private const val MODEL_ID = "eleven_multilingual_v2"
     }
 
@@ -61,6 +65,8 @@ class ElevenLabsSynthesizer(private val context: Context) : SpeechSynthesizer {
 
                 conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
 
+                Log.d("ElevenLabsSynthesizer", "TTS request voiceId=$voiceId code=${conn.responseCode}")
+
                 if (conn.responseCode in 200..299) {
                     val tempFile = File(context.cacheDir, "lyra_reply.mp3")
                     conn.inputStream.use { input ->
@@ -95,17 +101,26 @@ class ElevenLabsSynthesizer(private val context: Context) : SpeechSynthesizer {
                     }
                 } else {
                     val code = conn.responseCode
+                    val errorBody = conn.errorStream?.use { stream ->
+                        java.io.BufferedReader(java.io.InputStreamReader(stream)).readText()
+                    }?.take(500) ?: "(no body)"
+                    Log.e("ElevenLabsSynthesizer", "TTS failed HTTP $code for voiceId=$voiceId body=$errorBody")
                     withContext(Dispatchers.Main) {
-                        Toast.makeText(context, "ElevenLabs error: HTTP $code", Toast.LENGTH_LONG).show()
+                        Toast.makeText(
+                            context,
+                            "ElevenLabs error: HTTP $code\nvoiceId: $voiceId\n$errorBody",
+                            Toast.LENGTH_LONG
+                        ).show()
                         onDone()
                     }
                 }
                 conn.disconnect()
             } catch (e: Exception) {
+                Log.e("ElevenLabsSynthesizer", "TTS request failed voiceId=$voiceId", e)
                 withContext(Dispatchers.Main) {
-                        Toast.makeText(context, "ElevenLabs failed: ${e.message}", Toast.LENGTH_LONG).show()
-                        onDone()
-                    }
+                    Toast.makeText(context, "ElevenLabs failed: ${e.message ?: "unknown error"} (voiceId: $voiceId)", Toast.LENGTH_LONG).show()
+                    onDone()
+                }
             }
         }
     }

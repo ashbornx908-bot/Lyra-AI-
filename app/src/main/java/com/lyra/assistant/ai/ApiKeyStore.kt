@@ -62,6 +62,6 @@ class ApiKeyStore(context: Context) {
         private const val KEY_GEMINI = "gemini_api_key"
         private const val KEY_ELEVENLABS = "elevenlabs_api_key"
         private const val KEY_ELEVENLABS_VOICE = "elevenlabs_voice_id"
-        const val DEFAULT_ANIKA_VOICE_ID = "ZSmsjFGHDeq7I5MQEsJs"
+        const val DEFAULT_ANIKA_VOICE_ID = "zSmsjFGHDeq7I5MQEsJs"
     }
 }
