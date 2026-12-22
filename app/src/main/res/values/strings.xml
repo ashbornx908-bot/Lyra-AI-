@@ -1,5 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">Lyra</string>
-    <string name="accessibility_description">Lets Lyra read the screen and perform taps and typing when you ask her to.</string>
+    <string name="app_name">Shiney</string>
+    <string name="accessibility_description">Shiney reads the screen, taps buttons, types into fields and performs phone actions when you ask it to.</string>
+    <string name="overlay_channel_name">Shiney live overlay</string>
+    <string name="overlay_channel_description">Live orb, character avatar and neon edge glow while Shiney is listening.</string>
+    <string name="notification_active_title">Shiney is live</string>
+    <string name="notification_active_text">Tap the orb to pause or long-press to close the overlay.</string>
+    <string name="action_open">Open Shiney</string>
+    <string name="action_stop">Stop</string>
 </resources>
