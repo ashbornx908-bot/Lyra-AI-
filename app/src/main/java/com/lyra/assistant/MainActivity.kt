@@ -67,7 +67,7 @@ class MainActivity : ComponentActivity() {
                     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
                         refreshKey += 1
                         val spoken = intent.getStringExtra("extra_voice_text")?.trim()
-                        if (spoken.isNotBlank() && spoken != lastVoiceText) {
+                        if (!spoken.isNullOrBlank() && spoken != lastVoiceText) {
                             lastVoiceText = spoken
                             intent.removeExtra("extra_voice_text")
                             vm.sendText(spoken)
