@@ -36,6 +36,9 @@ object ScreenAgent {
             return "Accessibility service band hai — maine Accessibility settings khol diye. Wahan Lyra enable karo, phir dobara try karo."
         }
 
+        val acc = LyraAccessibilityService.instance
+            ?: return "Accessibility service band hai — maine Accessibility settings khol diye. Wahan Lyra enable karo, phir dobara try karo."
+
         val history = mutableListOf<String>()
 
         for (step in 1..maxSteps) {

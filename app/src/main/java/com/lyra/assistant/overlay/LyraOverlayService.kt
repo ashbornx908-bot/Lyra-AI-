@@ -53,7 +53,7 @@ class LyraOverlayService : Service() {
     /** When true, the mic keeps reopening in a loop until the user stops the orb. */
     private var activeListening = false
     private var listeningJob: Job? = null
-    private val sessionChannel = Channel<SessionOutcome>(Channel.BUFFERED, capacity = 1)
+    private val sessionChannel = Channel<SessionOutcome>(Channel.BUFFERED)
 
     private sealed class SessionOutcome {
         object Spoken : SessionOutcome()
