@@ -2,7 +2,7 @@ name: Build APK
 
 on:
   push:
-    branches: [main]
+    branches: [main, fix/debug-30]
   workflow_dispatch:
 
 jobs:
