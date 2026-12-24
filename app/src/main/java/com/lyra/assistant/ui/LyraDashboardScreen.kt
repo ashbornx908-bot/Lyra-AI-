@@ -163,7 +163,7 @@ fun LyraDashboardScreen(
     }
 
     Column(
-        modifier = Modifier.fillMaxSize().background(Color.Black).drawBehind { drawGrid() }
+        modifier = Modifier.fillMaxSize().background(Color.Black).drawBehind { drawGrid() }.imePadding()
     ) {
         TopBar(onMenuClick = { showSettings = true }, onBellClick = onBellClick)
 

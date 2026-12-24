@@ -23,7 +23,7 @@ sealed class GeminiReply {
 
 class GeminiClient(private val apiKey: String) {
 
-    private val models = listOf("gemini-2.5-flash", "gemini-2.0-flash", "gemini-2.5-flash-lite")
+    private val models = listOf("gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3-flash-preview")
 
     suspend fun generate(
         systemPrompt: String,
@@ -65,10 +65,13 @@ class GeminiClient(private val apiKey: String) {
                     if (code in 200..299) {
                         return@withContext parseReply(raw)
                     }
-                    lastError = IOException(friendlyError(code, raw))
+                    val error = IOException(friendlyError(code, raw))
+                    if (lastError == null || code != 404) {
+                        lastError = error
+                    }
                     val retryable = code == 404 || code == 429 || code in 500..504
                     if (!retryable || index == models.lastIndex) {
-                        throw lastError
+                        throw lastError ?: error
                     }
                 } finally {
                     conn.disconnect()
