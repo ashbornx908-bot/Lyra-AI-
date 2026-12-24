@@ -8,9 +8,12 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
+import android.graphics.SurfaceTexture
+import android.media.MediaPlayer
 import android.net.Uri
 import android.provider.MediaStore
 import android.provider.Settings
+import android.view.TextureView
 import android.widget.Toast
 import androidx.compose.foundation.clickable
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -30,14 +33,19 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -162,57 +170,69 @@ fun LyraDashboardScreen(
         }
     }
 
+    Box(
+        modifier = Modifier.fillMaxSize().background(Color.Black).drawBehind { drawGrid() }
+    ) {
     Column(
-        modifier = Modifier.fillMaxSize().background(Color.Black).drawBehind { drawGrid() }.imePadding()
+        modifier = Modifier.fillMaxSize().imePadding()
     ) {
         TopBar(onMenuClick = { showSettings = true }, onBellClick = onBellClick)
 
         Column(
-            modifier = Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 20.dp),
+            modifier = Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Text(
-                text = greetingFor(now.get(Calendar.HOUR_OF_DAY)),
-                style = MaterialTheme.typography.headlineSmall,
-                fontWeight = FontWeight.Bold,
-                color = LyraText,
-                modifier = Modifier.padding(top = 4.dp)
-            )
-            AvatarHero(state = state)
-            StatusPill(state.label())
-            Spacer(Modifier.height(12.dp))
-
-            Surface(
-                onClick = onOrbToggleClick,
-                shape = RoundedCornerShape(50),
-                color = Color.Transparent,
-                border = BorderStroke(1.5.dp, Brush.horizontalGradient(listOf(LyraCyan, LyraPurple)))
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Row(
-                    modifier = Modifier.background(
-                        Brush.horizontalGradient(
-                            if (overlayRunning) listOf(Color(0x55FF4FD8), Color(0x557C4DFF))
-                            else listOf(Color(0x4400E5FF), Color(0x447C4DFF))
-                        )
-                    ).padding(horizontal = 22.dp, vertical = 11.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(
-                        imageVector = if (overlayRunning) Icons.Filled.StopCircle else Icons.Filled.AutoAwesome,
-                        contentDescription = null,
-                        tint = if (overlayRunning) Color(0xFFFF4FD8) else LyraCyan,
-                        modifier = Modifier.size(20.dp)
-                    )
-                    Spacer(Modifier.width(8.dp))
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = if (overlayRunning) "Stop Live Orb" else "Launch Live Orb",
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.SemiBold,
+                        text = greetingFor(now.get(Calendar.HOUR_OF_DAY)),
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold,
                         color = LyraText
                     )
+                    Text(
+                        text = state.label(),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = if (state == LyraState.IDLE) LyraMuted else LyraCyan
+                    )
+                }
+                Surface(
+                    onClick = onOrbToggleClick,
+                    shape = RoundedCornerShape(50),
+                    color = Color.Transparent,
+                    border = BorderStroke(1.2.dp, Brush.horizontalGradient(listOf(LyraCyan, LyraPurple)))
+                ) {
+                    Row(
+                        modifier = Modifier.background(
+                            Brush.horizontalGradient(
+                                if (overlayRunning) listOf(Color(0x55FF4FD8), Color(0x557C4DFF))
+                                else listOf(Color(0x3300E5FF), Color(0x337C4DFF))
+                            )
+                        ).padding(horizontal = 12.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = if (overlayRunning) Icons.Filled.StopCircle else Icons.Filled.AutoAwesome,
+                            contentDescription = null,
+                            tint = if (overlayRunning) Color(0xFFFF4FD8) else LyraCyan,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(5.dp))
+                        Text(
+                            text = if (overlayRunning) "Stop Orb" else "Live Orb",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = LyraText
+                        )
+                    }
                 }
             }
-            Spacer(Modifier.height(14.dp))
+            AvatarHero(state = state)
+            Spacer(Modifier.height(10.dp))
 
             if (lastReply.isNotBlank()) { ReplyCard(lastReply); Spacer(Modifier.height(12.dp)) }
             if (lastImage != null) { ImageCard(lastImage); Spacer(Modifier.height(12.dp)) }
@@ -236,7 +256,9 @@ fun LyraDashboardScreen(
         ChatInputBar(value = input, onValueChange = { input = it }, onSend = {
             if (input.isNotBlank()) { onSendText(input); input = "" }
         }, focusRequester = chatFocus)
-        BottomNavBar(onMicClick = onMicClick, onScan = onScanClick, onYaadein = onYaadeinClick, onChat = onChatClick)
+        BottomNavBar(state = state, onMicClick = onMicClick, onScan = onScanClick, onYaadein = onYaadeinClick, onChat = onChatClick)
+    }
+    NeonEdgeGlowOverlay(state = state)
     }
 
     if (showSettings) {
@@ -358,15 +380,169 @@ private fun TopBar(onMenuClick: () -> Unit, onBellClick: () -> Unit) {
 }
 
 @Composable
-private fun AvatarHero(state: LyraState) {
-    val infiniteTransition = rememberInfiniteTransition(label = "lyra_alive")
-    val floatY by infiniteTransition.animateFloat(-6f, 6f, infiniteRepeatable(tween(2800, easing = FastOutSlowInEasing), RepeatMode.Reverse), label = "floatY")
+private fun NeonEdgeGlowOverlay(state: LyraState) {
+    val active = state != LyraState.IDLE
+    val infiniteTransition = rememberInfiniteTransition(label = "edge_glow")
+    val angle by infiniteTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(tween(if (active) 2200 else 5000, easing = LinearEasing)),
+        label = "edgeAngle"
+    )
+    Canvas(modifier = Modifier.fillMaxSize()) {
+        val stroke = (if (active) 4.5.dp else 2.5.dp).toPx()
+        val corner = 26.dp.toPx()
+        val colors = listOf(Color(0xFF00E5FF), Color(0xFF7C4DFF), Color(0xFFFF4FD8), Color(0xFF00FFA3), Color(0xFF00E5FF))
+        val brush = Brush.sweepGradient(colors = colors, center = center)
+        rotate(degrees = angle, pivot = center) {
+            drawRoundRect(
+                brush = brush,
+                topLeft = Offset(stroke / 2f, stroke / 2f),
+                size = androidx.compose.ui.geometry.Size(size.width - stroke, size.height - stroke),
+                cornerRadius = CornerRadius(corner, corner),
+                style = Stroke(width = stroke),
+                alpha = if (active) 0.9f else 0.55f
+            )
+        }
+    }
+}
 
-    Box(modifier = Modifier.fillMaxWidth().height(300.dp), contentAlignment = Alignment.Center) {
-        LiveOrb(
-            state = state,
-            size = 250.dp,
-            modifier = Modifier.graphicsLayer { translationY = floatY.dp.toPx() }
+@Composable
+private fun AvatarHero(state: LyraState) {
+    val isTalking = state == LyraState.SPEAKING || state == LyraState.AUTOMATING
+    val videoRes = if (isTalking) R.raw.lyra_talking else R.raw.lyra_idle
+    var videoReady by remember { mutableStateOf(false) }
+    val playerHolder = remember { mutableStateOf<MediaPlayer?>(null) }
+    val surfaceHolder = remember { mutableStateOf<android.view.Surface?>(null) }
+    val currentResHolder = remember { mutableIntStateOf(0) }
+
+    fun releasePlayer() {
+        runCatching { playerHolder.value?.stop() }
+        runCatching { playerHolder.value?.release() }
+        playerHolder.value = null
+        runCatching { surfaceHolder.value?.release() }
+        surfaceHolder.value = null
+    }
+
+    fun applyVideoScale(view: TextureView, videoW: Int, videoH: Int) {
+        val vw = view.width.toFloat()
+        val vh = view.height.toFloat()
+        if (vw <= 0f || vh <= 0f || videoW <= 0 || videoH <= 0) return
+        val scale = maxOf(vw / videoW.toFloat(), vh / videoH.toFloat())
+        val scaledW = videoW * scale
+        val scaledH = videoH * scale
+        val dx = (vw - scaledW) / 2f
+        val dy = (vh - scaledH) * 0.12f
+        val matrix = android.graphics.Matrix().apply {
+            setScale(scaledW / vw, scaledH / vh)
+            postTranslate(dx, dy)
+        }
+        view.setTransform(matrix)
+    }
+
+    fun startVideo(view: TextureView, st: SurfaceTexture, resId: Int) {
+        val ctx = view.context
+        if (currentResHolder.intValue == resId && playerHolder.value != null) return
+        currentResHolder.intValue = resId
+        videoReady = false
+        releasePlayer()
+        val surface = android.view.Surface(st)
+        surfaceHolder.value = surface
+        val uri = Uri.parse("android.resource://${ctx.packageName}/$resId")
+        val mp = MediaPlayer()
+        playerHolder.value = mp
+        runCatching {
+            mp.setDataSource(ctx, uri)
+            mp.setSurface(surface)
+            mp.isLooping = true
+            mp.setVolume(0f, 0f)
+            mp.setOnVideoSizeChangedListener { _, w, h -> applyVideoScale(view, w, h) }
+            mp.setOnPreparedListener { prepared ->
+                applyVideoScale(view, prepared.videoWidth, prepared.videoHeight)
+                prepared.start()
+            }
+            mp.setOnInfoListener { _, what, _ ->
+                if (what == MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START) {
+                    videoReady = true
+                }
+                false
+            }
+            mp.setOnErrorListener { _, _, _ ->
+                videoReady = false
+                true
+            }
+            mp.prepareAsync()
+        }.onFailure {
+            videoReady = false
+            releasePlayer()
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose { releasePlayer() }
+    }
+
+    Box(
+        modifier = Modifier.fillMaxWidth().height(370.dp).clip(RoundedCornerShape(24.dp)),
+        contentAlignment = Alignment.Center
+    ) {
+        Image(
+            painter = painterResource(id = R.drawable.lyra_avatar),
+            contentDescription = "Lyra",
+            contentScale = ContentScale.Crop,
+            alignment = Alignment.TopCenter,
+            modifier = Modifier.fillMaxSize().alpha(if (videoReady) 0f else 1f)
+        )
+        AndroidView(
+            modifier = Modifier.fillMaxSize().alpha(if (videoReady) 1f else 0f),
+            factory = { ctx ->
+                TextureView(ctx).apply {
+                    isOpaque = false
+                    tag = videoRes
+                    surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                        override fun onSurfaceTextureAvailable(st: SurfaceTexture, w: Int, h: Int) {
+                            val target = (tag as? Int) ?: videoRes
+                            startVideo(this@apply, st, target)
+                        }
+                        override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, w: Int, h: Int) {
+                            playerHolder.value?.let { applyVideoScale(this@apply, it.videoWidth, it.videoHeight) }
+                        }
+                        override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
+                            releasePlayer()
+                            return true
+                        }
+                        override fun onSurfaceTextureUpdated(st: SurfaceTexture) {}
+                    }
+                }
+            },
+            update = { view ->
+                view.tag = videoRes
+                val st = view.surfaceTexture
+                if (st != null && currentResHolder.intValue != videoRes) {
+                    startVideo(view, st, videoRes)
+                }
+            }
+        )
+        // Soft edge vignette so the character blends into the dark grid background
+        Box(
+            modifier = Modifier.fillMaxSize().background(
+                Brush.verticalGradient(
+                    0.0f to Color.Black.copy(alpha = 0.45f),
+                    0.12f to Color.Transparent,
+                    0.78f to Color.Transparent,
+                    1.0f to Color.Black
+                )
+            )
+        )
+        Box(
+            modifier = Modifier.fillMaxSize().background(
+                Brush.horizontalGradient(
+                    0.0f to Color.Black.copy(alpha = 0.7f),
+                    0.14f to Color.Transparent,
+                    0.86f to Color.Transparent,
+                    1.0f to Color.Black.copy(alpha = 0.7f)
+                )
+            )
         )
     }
 }
@@ -475,7 +651,7 @@ private fun ChatInputBar(value: String, onValueChange: (String) -> Unit, onSend:
 }
 
 @Composable
-private fun BottomNavBar(onMicClick: () -> Unit, onScan: () -> Unit, onYaadein: () -> Unit, onChat: () -> Unit) {
+private fun BottomNavBar(state: LyraState, onMicClick: () -> Unit, onScan: () -> Unit, onYaadein: () -> Unit, onChat: () -> Unit) {
     Surface(modifier = Modifier.fillMaxWidth(), color = LyraSurface, border = BorderStroke(1.dp, LyraSurfaceVariant)) {
         Row(
             modifier = Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 8.dp, vertical = 8.dp),
@@ -483,7 +659,7 @@ private fun BottomNavBar(onMicClick: () -> Unit, onScan: () -> Unit, onYaadein: 
         ) {
             NavItem(Icons.Filled.Home, "Home", selected = true)
             NavItem(Icons.Filled.CameraAlt, "Scan", onClick = onScan)
-            MicOrb(onClick = onMicClick)
+            MicOrb(state = state, onClick = onMicClick)
             NavItem(Icons.Filled.MenuBook, "Yaadein", onClick = onYaadein)
             NavItem(Icons.Filled.ChatBubbleOutline, "Chat", onClick = onChat)
         }
@@ -500,12 +676,20 @@ private fun NavItem(icon: ImageVector, label: String, selected: Boolean = false,
 }
 
 @Composable
-private fun MicOrb(onClick: () -> Unit) {
+private fun MicOrb(state: LyraState, onClick: () -> Unit) {
+    val active = state == LyraState.LISTENING || state == LyraState.SPEAKING
     Box(
         modifier = Modifier.size(64.dp).clip(CircleShape)
             .background(Brush.linearGradient(listOf(LyraCyan, LyraPurple))).clickable(onClick = onClick),
         contentAlignment = Alignment.Center
-    ) { Icon(Icons.Filled.Mic, contentDescription = "Voice input", tint = Color.White, modifier = Modifier.size(30.dp)) }
+    ) {
+        Icon(
+            imageVector = if (active) Icons.Filled.Stop else Icons.Filled.Mic,
+            contentDescription = "Voice input",
+            tint = Color.White,
+            modifier = Modifier.size(30.dp)
+        )
+    }
 }
 
 @Composable

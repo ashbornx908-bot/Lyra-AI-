@@ -51,7 +51,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.lyra.assistant.R
-import com.lyra.assistant.automation.LyraAccessibilityService
+import com.lyra.assistant.actions.LyraAccessibilityService
 
 fun accessibilityGranted(context: Context? = null): Boolean {
     if (LyraAccessibilityService.instance != null) return true

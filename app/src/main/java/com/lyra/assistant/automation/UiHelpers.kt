@@ -2,6 +2,7 @@ package com.lyra.assistant.automation
 
 import android.os.Bundle
 import android.view.accessibility.AccessibilityNodeInfo
+import com.lyra.assistant.actions.LyraAccessibilityService
 import kotlinx.coroutines.delay
 
 object UiHelpers {

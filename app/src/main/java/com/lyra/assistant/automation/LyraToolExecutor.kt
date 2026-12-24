@@ -5,6 +5,7 @@ import android.content.Intent
 import android.provider.Telephony
 import android.telephony.SmsManager
 import android.net.Uri
+import com.lyra.assistant.actions.LyraAccessibilityService
 import com.lyra.assistant.ai.GeminiClient
 import com.lyra.assistant.ai.PromptExpander
 import com.lyra.assistant.ai.ToolExecutor
@@ -22,17 +23,22 @@ class LyraToolExecutor(
             "open_app" -> openApp(args.optString("app_name"))
             "send_whatsapp" -> WhatsAppSender.send(
                 context,
-                args.optString("contact"),
+                args.optString("phoneOrName").ifBlank { args.optString("contact") },
                 args.optString("message")
             )
             "take_screenshot" -> ScreenshotTool.capture(context)
-            "generate_in_chatgpt" -> generateInChatGpt(args.optString("topic"))
+            "generate_in_chatgpt" -> generateInChatGpt(
+                args.optString("prompt").ifBlank { args.optString("topic") }
+            )
             "open_website" -> openWebsite(args.optString("url"))
-            "make_call" -> makeCall(args.optString("phone"))
-            "send_sms" -> sendSms(args.optString("phone"), args.optString("message"))
+            "make_call" -> makeCall(args.optString("phoneOrName").ifBlank { args.optString("phone") })
+            "send_sms" -> sendSms(
+                args.optString("phoneOrName").ifBlank { args.optString("phone") },
+                args.optString("message")
+            )
             "read_recent_sms" -> readRecentSms(args.optInt("count", 5))
             "read_screen" -> LyraAccessibilityService.instance?.readVisibleScreen() ?: "error: Accessibility Service is not active"
-            "click_text" -> LyraAccessibilityService.instance?.clickByText(args.optString("text")) ?: "error: Accessibility Service is not active"
+            "click_text" -> LyraAccessibilityService.instance?.clickByTextResult(args.optString("text")) ?: "error: Accessibility Service is not active"
             "type_text" -> LyraAccessibilityService.instance?.typeIntoFocused(args.optString("text")) ?: "error: Accessibility Service is not active"
             "scroll_screen" -> LyraAccessibilityService.instance?.scrollScreen(args.optString("direction", "down")) ?: "error: Accessibility Service is not active"
             "press_back" -> if (LyraAccessibilityService.instance?.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK) == true) "ok: pressed back" else "error: failed"

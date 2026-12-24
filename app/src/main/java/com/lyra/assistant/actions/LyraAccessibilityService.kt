@@ -109,4 +109,23 @@ class LyraAccessibilityService : AccessibilityService() {
         }
         return tryScroll(root)
     }
+
+    fun readVisibleScreen(): String {
+        val text = dumpScreenText(60)
+        return if (text == "(empty screen)") "error: no active window" else text
+    }
+
+    fun clickByTextResult(target: String): String {
+        val query = target.trim()
+        if (query.isEmpty()) return "error: empty text"
+        return if (clickByText(query)) "ok: clicked '$query'" else "error: '$query' not found on screen"
+    }
+
+    fun typeIntoFocused(value: String): String =
+        if (typeText(value)) "ok: typed '$value'" else "error: no editable field found"
+
+    fun scrollScreen(direction: String): String {
+        val down = !direction.equals("up", ignoreCase = true)
+        return if (scroll(down)) "ok: scrolled ${if (down) "down" else "up"}" else "error: nothing scrollable on screen"
+    }
 }
