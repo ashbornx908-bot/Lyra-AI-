@@ -31,21 +31,27 @@ class ElevenLabsSynthesizer(private val context: Context) : SpeechSynthesizer {
     private var mediaPlayer: MediaPlayer? = null
 
     override fun speak(text: String, onDone: () -> Unit) {
+        speak(text, onDone, onError = onDone)
+    }
+
+    override fun speak(text: String, onDone: () -> Unit, onError: () -> Unit) {
         val prefs = context.getSharedPreferences("lyra_prefs", Context.MODE_PRIVATE)
         val apiKey = prefs.getString("elevenlabs_api_key", "") ?: ""
         val voiceId = DEFAULT_VOICE_ID
 
         if (apiKey.isBlank()) {
-            Toast.makeText(context, "ElevenLabs API key missing in app settings!", Toast.LENGTH_LONG).show()
-            onDone()
+            onError()
             return
         }
 
         scope.launch {
+            var conn: HttpURLConnection? = null
             try {
                 val url = URL("https://api.elevenlabs.io/v1/text-to-speech/$voiceId")
-                val conn = (url.openConnection() as HttpURLConnection).apply {
+                conn = (url.openConnection() as HttpURLConnection).apply {
                     requestMethod = "POST"
+                    connectTimeout = 10_000
+                    readTimeout = 20_000
                     setRequestProperty("xi-api-key", apiKey)
                     setRequestProperty("Content-Type", "application/json")
                     setRequestProperty("Accept", "audio/mpeg")
@@ -65,9 +71,10 @@ class ElevenLabsSynthesizer(private val context: Context) : SpeechSynthesizer {
 
                 conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
 
-                Log.d("ElevenLabsSynthesizer", "TTS request voiceId=$voiceId code=${conn.responseCode}")
+                val code = conn.responseCode
+                Log.d("ElevenLabsSynthesizer", "TTS request voiceId=$voiceId code=$code")
 
-                if (conn.responseCode in 200..299) {
+                if (code in 200..299) {
                     val tempFile = File(context.cacheDir, "lyra_reply.mp3")
                     conn.inputStream.use { input ->
                         FileOutputStream(tempFile).use { output ->
@@ -76,8 +83,7 @@ class ElevenLabsSynthesizer(private val context: Context) : SpeechSynthesizer {
                     }
                     withContext(Dispatchers.Main) {
                         if (tempFile.length() < 100L) {
-                            Toast.makeText(context, "ElevenLabs returned empty audio (${tempFile.length()} bytes)", Toast.LENGTH_LONG).show()
-                            onDone()
+                            onError()
                             return@withContext
                         }
                         mediaPlayer?.release()
@@ -89,9 +95,8 @@ class ElevenLabsSynthesizer(private val context: Context) : SpeechSynthesizer {
                                     .build()
                             )
                             setDataSource(tempFile.absolutePath)
-                            setOnErrorListener { _, what, extra ->
-                                Toast.makeText(context, "MediaPlayer error: $what/$extra", Toast.LENGTH_LONG).show()
-                                onDone()
+                            setOnErrorListener { _, _, _ ->
+                                onError()
                                 true
                             }
                             setOnCompletionListener { onDone() }
@@ -100,27 +105,20 @@ class ElevenLabsSynthesizer(private val context: Context) : SpeechSynthesizer {
                         }
                     }
                 } else {
-                    val code = conn.responseCode
-                    val errorBody = conn.errorStream?.use { stream ->
-                        java.io.BufferedReader(java.io.InputStreamReader(stream)).readText()
-                    }?.take(500) ?: "(no body)"
-                    Log.e("ElevenLabsSynthesizer", "TTS failed HTTP $code for voiceId=$voiceId body=$errorBody")
+                    Log.e("ElevenLabsSynthesizer", "TTS failed HTTP $code for voiceId=$voiceId")
                     withContext(Dispatchers.Main) {
-                        Toast.makeText(
-                            context,
-                            "ElevenLabs error: HTTP $code\nvoiceId: $voiceId\n$errorBody",
-                            Toast.LENGTH_LONG
-                        ).show()
-                        onDone()
+                        Toast.makeText(context, "ElevenLabs error ($code), using phone voice", Toast.LENGTH_SHORT).show()
+                        onError()
                     }
                 }
-                conn.disconnect()
             } catch (e: Exception) {
                 Log.e("ElevenLabsSynthesizer", "TTS request failed voiceId=$voiceId", e)
                 withContext(Dispatchers.Main) {
-                    Toast.makeText(context, "ElevenLabs failed: ${e.message ?: "unknown error"} (voiceId: $voiceId)", Toast.LENGTH_LONG).show()
-                    onDone()
+                    Toast.makeText(context, "ElevenLabs unavailable, using phone voice", Toast.LENGTH_SHORT).show()
+                    onError()
                 }
+            } finally {
+                conn?.disconnect()
             }
         }
     }

@@ -13,6 +13,7 @@ import java.util.Locale
 
 interface SpeechSynthesizer {
     fun speak(text: String, onDone: () -> Unit)
+    fun speak(text: String, onDone: () -> Unit, onError: () -> Unit) = speak(text, onDone)
     fun stop()
     fun release()
 }
@@ -114,11 +115,17 @@ class VoiceManager(
         val clean = cleanForTts(text)
         val ext = externalSynthesizer
         if (ext != null) {
-            ext.speak(clean) {
-                onSpeakingDone()
-            }
+            ext.speak(
+                text = clean,
+                onDone = { onSpeakingDone() },
+                onError = { speakWithAndroidTts(clean) }
+            )
             return
         }
+        speakWithAndroidTts(clean)
+    }
+
+    private fun speakWithAndroidTts(clean: String) {
         val engine = tts
         if (!ttsReady || engine == null) { onSpeakingDone(); return }
         engine.speak(clean, TextToSpeech.QUEUE_FLUSH, null, "lyra-${System.nanoTime()}")

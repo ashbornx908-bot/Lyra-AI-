@@ -1,5 +1,6 @@
 package com.lyra.assistant
 
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -25,6 +26,11 @@ import com.lyra.assistant.ui.SetupScreen
 import com.lyra.assistant.ui.allPermissionsGranted
 
 class MainActivity : ComponentActivity() {
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
@@ -50,10 +56,6 @@ class MainActivity : ComponentActivity() {
                     val context = LocalContext.current
                     var refreshKey by remember { mutableIntStateOf(0) }
                     var showSetup by remember { mutableStateOf(!allPermissionsGranted(context)) }
-
-                    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
-                        refreshKey += 1
-                    }
 
                     val vm: LyraViewModel = viewModel()
                     val state by vm.state.collectAsState()

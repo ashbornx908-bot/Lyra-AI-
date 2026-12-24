@@ -12,7 +12,6 @@ import android.net.Uri
 import android.provider.MediaStore
 import android.provider.Settings
 import android.widget.Toast
-import android.widget.VideoView
 import androidx.compose.foundation.clickable
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -39,7 +38,10 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
@@ -357,51 +359,15 @@ private fun TopBar(onMenuClick: () -> Unit, onBellClick: () -> Unit) {
 
 @Composable
 private fun AvatarHero(state: LyraState) {
-    val isSpeaking = state == LyraState.SPEAKING
-    val videoRes = if (isSpeaking) R.raw.lyra_talking else R.raw.lyra_idle
-
     val infiniteTransition = rememberInfiniteTransition(label = "lyra_alive")
-    val floatY by infiniteTransition.animateFloat(-10f, 10f, infiniteRepeatable(tween(2800, easing = FastOutSlowInEasing), RepeatMode.Reverse), label = "floatY")
-    val breatheScale by infiniteTransition.animateFloat(1.0f, 1.09f, infiniteRepeatable(tween(2400, easing = FastOutSlowInEasing), RepeatMode.Reverse), label = "breatheScale")
-    val glowAlpha by infiniteTransition.animateFloat(0.45f, 0.95f, infiniteRepeatable(tween(2200, easing = FastOutSlowInEasing), RepeatMode.Reverse), label = "glowAlpha")
+    val floatY by infiniteTransition.animateFloat(-6f, 6f, infiniteRepeatable(tween(2800, easing = FastOutSlowInEasing), RepeatMode.Reverse), label = "floatY")
 
     Box(modifier = Modifier.fillMaxWidth().height(300.dp), contentAlignment = Alignment.Center) {
-        Box(
-            modifier = Modifier.size(260.dp).graphicsLayer {
-                scaleX = breatheScale * 1.15f; scaleY = breatheScale * 1.15f; alpha = glowAlpha
-            }.background(
-                brush = Brush.radialGradient(listOf(LyraCyan.copy(alpha = 0.85f), LyraPurple.copy(alpha = 0.5f), Color.Transparent)),
-                shape = CircleShape
-            )
+        LiveOrb(
+            state = state,
+            size = 250.dp,
+            modifier = Modifier.graphicsLayer { translationY = floatY.dp.toPx() }
         )
-        Box(
-            modifier = Modifier.size(260.dp).graphicsLayer {
-                translationY = floatY.dp.toPx(); scaleX = breatheScale; scaleY = breatheScale
-            }.clip(CircleShape).background(Color.Black),
-            contentAlignment = Alignment.Center
-        ) {
-            AndroidView(
-                modifier = Modifier.fillMaxSize(),
-                factory = { ctx ->
-                    VideoView(ctx).apply {
-                        setBackgroundColor(android.graphics.Color.BLACK)
-                        setOnPreparedListener { mp ->
-                            mp.isLooping = true
-                            mp.setVolume(0f, 0f)
-                            start()
-                        }
-                        setOnErrorListener { _, _, _ -> true }
-                    }
-                },
-                update = { view ->
-                    if (view.tag != videoRes) {
-                        view.tag = videoRes
-                        view.setVideoURI(Uri.parse("android.resource://${view.context.packageName}/$videoRes"))
-                        view.start()
-                    }
-                }
-            )
-        }
     }
 }
 
@@ -418,8 +384,24 @@ private fun StatusPill(label: String) {
 
 @Composable
 private fun ReplyCard(text: String) {
+    val formatted = remember(text) {
+        buildAnnotatedString {
+            var cursor = 0
+            while (cursor < text.length) {
+                val start = text.indexOf("**", cursor)
+                if (start < 0) { append(text.substring(cursor)); break }
+                val end = text.indexOf("**", start + 2)
+                if (end < 0) { append(text.substring(cursor)); break }
+                append(text.substring(cursor, start))
+                withStyle(SpanStyle(fontWeight = FontWeight.Bold)) {
+                    append(text.substring(start + 2, end))
+                }
+                cursor = end + 2
+            }
+        }
+    }
     Surface(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp), color = LyraSurface, border = BorderStroke(1.dp, LyraPurple.copy(alpha = 0.4f))) {
-        Text(text = text, style = MaterialTheme.typography.bodyLarge, color = LyraText, modifier = Modifier.padding(14.dp))
+        Text(text = formatted, style = MaterialTheme.typography.bodyLarge, color = LyraText, modifier = Modifier.padding(14.dp))
     }
 }
 

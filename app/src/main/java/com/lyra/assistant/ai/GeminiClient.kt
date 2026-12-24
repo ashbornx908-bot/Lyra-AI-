@@ -1,6 +1,7 @@
 package com.lyra.assistant.ai
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -22,7 +23,7 @@ sealed class GeminiReply {
 
 class GeminiClient(private val apiKey: String) {
 
-    private val model = "gemini-3.5-flash-lite"
+    private val models = listOf("gemini-2.5-flash", "gemini-2.0-flash", "gemini-2.5-flash-lite")
 
     suspend fun generate(
         systemPrompt: String,
@@ -42,29 +43,53 @@ class GeminiClient(private val apiKey: String) {
                 )
 
             if (withTools) body.put("tools", JSONArray().put(JSONObject().put("functionDeclarations", LyraTools.declarations())))
-            val url = URL("https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent")
-            val conn = (url.openConnection() as HttpURLConnection).apply {
-                requestMethod = "POST"
-                connectTimeout = 15_000
-                readTimeout = 60_000
-                doOutput = true
-                setRequestProperty("Content-Type", "application/json")
-                setRequestProperty("x-goog-api-key", apiKey)
-            }
+            val payload = body.toString().toByteArray(Charsets.UTF_8)
+            var lastError: IOException? = null
 
-            try {
-                conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
-                val code = conn.responseCode
-                val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-                val raw = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
-                if (code !in 200..299) {
-                    throw IOException("Gemini error $code: ${raw.take(200)}")
+            for ((index, model) in models.withIndex()) {
+                val url = URL("https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent")
+                val conn = (url.openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    connectTimeout = 15_000
+                    readTimeout = 60_000
+                    doOutput = true
+                    setRequestProperty("Content-Type", "application/json")
+                    setRequestProperty("x-goog-api-key", apiKey)
                 }
-                parseReply(raw)
-            } finally {
-                conn.disconnect()
+
+                try {
+                    conn.outputStream.use { it.write(payload) }
+                    val code = conn.responseCode
+                    val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+                    val raw = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+                    if (code in 200..299) {
+                        return@withContext parseReply(raw)
+                    }
+                    lastError = IOException(friendlyError(code, raw))
+                    val retryable = code == 404 || code == 429 || code in 500..504
+                    if (!retryable || index == models.lastIndex) {
+                        throw lastError
+                    }
+                } finally {
+                    conn.disconnect()
+                }
+                delay(500L)
             }
+            throw lastError ?: IOException("Gemini se connect nahi ho paaya, thodi der baad try karo.")
         }
+
+    private fun friendlyError(code: Int, raw: String): String {
+        val apiMessage = runCatching {
+            JSONObject(raw).optJSONObject("error")?.optString("message")?.trim()
+        }.getOrNull()
+        return when (code) {
+            503, 502, 504 -> "Gemini server abhi busy hai ($code), thodi der baad try karo."
+            429 -> "Gemini limit hit ho gayi ($code), thoda ruk kar try karo."
+            401, 403 -> "Gemini API key invalid ya blocked hai ($code)."
+            else -> if (!apiMessage.isNullOrEmpty()) "Gemini error $code: ${apiMessage.take(120)}"
+            else "Gemini error $code, dobara try karo."
+        }
+    }
 
     private fun parseReply(raw: String): GeminiReply {
         val content = JSONObject(raw)

@@ -128,11 +128,15 @@ class LyraOverlayService : Service() {
             Intent(applicationContext, LyraOverlayService::class.java),
             PendingIntent.FLAG_ONE_SHOT or PendingIntent.FLAG_IMMUTABLE
         )
-        (getSystemService(ALARM_SERVICE) as AlarmManager).setExactAndAllowWhileIdle(
-            AlarmManager.ELAPSED_REALTIME_WAKEUP,
-            SystemClock.elapsedRealtime() + 1500L,
-            restartPi
-        )
+        val alarm = getSystemService(ALARM_SERVICE) as AlarmManager
+        val triggerAt = SystemClock.elapsedRealtime() + 1500L
+        runCatching {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || alarm.canScheduleExactAlarms()) {
+                alarm.setExactAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, restartPi)
+            } else {
+                alarm.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, restartPi)
+            }
+        }
         super.onTaskRemoved(rootIntent)
     }
 
