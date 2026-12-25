@@ -59,12 +59,16 @@ class LyraViewModel(application: Application) : AndroidViewModel(application) {
     )
 
     fun startListening() {
-        if (_state.value == LyraState.LISTENING) {
+        if (voice.isContinuousMode || _state.value == LyraState.LISTENING) {
+            voice.stopContinuousListening()
+            LyraOverlayBus.continuousMode.value = false
             LyraOverlayBus.appMicActive.value = false
             setState(LyraState.IDLE)
             return
         }
         if (_state.value != LyraState.IDLE) return
+        voice.isContinuousMode = true
+        LyraOverlayBus.continuousMode.value = true
         LyraOverlayBus.appMicActive.value = true
         setState(LyraState.LISTENING)
         voice.startListening()

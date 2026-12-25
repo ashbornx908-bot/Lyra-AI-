@@ -4,9 +4,11 @@ import kotlinx.coroutines.launch
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import android.Manifest
+import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.projection.MediaProjectionManager
 import android.graphics.BitmapFactory
 import android.graphics.SurfaceTexture
 import android.media.MediaPlayer
@@ -106,6 +108,19 @@ fun LyraDashboardScreen(
             Toast.makeText(context, "Scan: image selected ($uri)", Toast.LENGTH_LONG).show()
         } ?: run {
             Toast.makeText(context, "Scan: koi image nahi chuni gayi", Toast.LENGTH_SHORT).show()
+        }
+    }
+    val liveCaption by LyraOverlayBus.caption.collectAsState()
+    val liveMuted by LyraOverlayBus.muted.collectAsState()
+    val visionMode by LyraOverlayBus.visionMode.collectAsState()
+    val cameraPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) LyraOverlayService.sendAction(context, LyraOverlayService.ACTION_TOGGLE_CAMERA)
+        else Toast.makeText(context, "Camera permission denied", Toast.LENGTH_SHORT).show()
+    }
+    val screenShareLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
+        val data = res.data
+        if (res.resultCode == Activity.RESULT_OK && data != null) {
+            LyraOverlayService.startScreenShare(context, res.resultCode, data)
         }
     }
 
@@ -234,6 +249,51 @@ fun LyraDashboardScreen(
                 }
             }
             AvatarHero(state = state)
+            if (overlayRunning) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)
+                ) {
+                    OutlinedButton(
+                        onClick = { LyraOverlayService.sendAction(context, LyraOverlayService.ACTION_TOGGLE_MUTE) },
+                        shape = RoundedCornerShape(50),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                    ) { Text(if (liveMuted) "Unmute" else "Mute", style = MaterialTheme.typography.labelSmall, color = LyraText) }
+                    OutlinedButton(
+                        onClick = {
+                            if (visionMode == "CAMERA") {
+                                LyraOverlayService.sendAction(context, LyraOverlayService.ACTION_STOP_VISION)
+                            } else if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+                                LyraOverlayService.sendAction(context, LyraOverlayService.ACTION_TOGGLE_CAMERA)
+                            } else {
+                                cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                            }
+                        },
+                        shape = RoundedCornerShape(50),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                    ) { Text(if (visionMode == "CAMERA") "Cam OFF" else "Cam", style = MaterialTheme.typography.labelSmall, color = if (visionMode == "CAMERA") LyraCyan else LyraText) }
+                    OutlinedButton(
+                        onClick = {
+                            if (visionMode == "SCREEN") {
+                                LyraOverlayService.sendAction(context, LyraOverlayService.ACTION_STOP_VISION)
+                            } else {
+                                val mpm = context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+                                screenShareLauncher.launch(mpm.createScreenCaptureIntent())
+                            }
+                        },
+                        shape = RoundedCornerShape(50),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                    ) { Text(if (visionMode == "SCREEN") "Share OFF" else "Screen", style = MaterialTheme.typography.labelSmall, color = if (visionMode == "SCREEN") LyraCyan else LyraText) }
+                }
+            }
+            if (liveCaption.isNotBlank()) {
+                Text(
+                    text = liveCaption,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = LyraCyan,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                )
+            }
             Spacer(Modifier.height(10.dp))
 
             if (lastReply.isNotBlank()) { ReplyCard(lastReply); Spacer(Modifier.height(12.dp)) }

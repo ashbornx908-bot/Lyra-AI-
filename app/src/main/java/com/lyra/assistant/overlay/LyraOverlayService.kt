@@ -27,6 +27,9 @@ import android.speech.RecognizerIntent
 import android.speech.RecognitionListener
 import android.os.Bundle
 import android.view.animation.LinearInterpolator
+import android.app.Activity
+import android.widget.LinearLayout
+import android.widget.TextView
 import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
@@ -34,6 +37,7 @@ import com.lyra.assistant.ElevenLabsSynthesizer
 import com.lyra.assistant.MainActivity
 import com.lyra.assistant.ai.ApiKeyStore
 import com.lyra.assistant.ai.GeminiClient
+import com.lyra.assistant.ai.GeminiLiveClient
 import com.lyra.assistant.ai.LyraBrain
 import com.lyra.assistant.ai.VoiceManager
 import com.lyra.assistant.automation.LyraToolExecutor
@@ -57,11 +61,18 @@ class LyraOverlayService : Service() {
     private var recognizer: SpeechRecognizer? = null
     private var orbView: FloatingLiveOrbView? = null
     private var glowView: NeonEdgeGlowView? = null
+    private var hudView: LinearLayout? = null
+    private var hudBadgeView: TextView? = null
+    private var hudCaptionView: TextView? = null
+    private var hudMuteView: TextView? = null
     private var keyStore: ApiKeyStore? = null
     private var toolExecutor: LyraToolExecutor? = null
     private var overlayVoice: VoiceManager? = null
     private var overlayBrain: LyraBrain? = null
     private var lastBrainKey: String? = null
+    private var liveClient: GeminiLiveClient? = null
+    private var visionHelper: LiveVisionHelper? = null
+    private var hasMediaProjectionFgs = false
 
     /** When true, the mic keeps reopening in a loop until the user stops the orb. */
     private var activeListening = false
@@ -121,13 +132,39 @@ class LyraOverlayService : Service() {
             }
         )
         LyraOverlayBus.running.value = true
+        LyraOverlayBus.continuousMode.value = true
+        visionHelper = LiveVisionHelper(applicationContext) { jpeg ->
+            liveClient?.sendJpegFrame(jpeg)
+        }
         scope.launch {
             LyraOverlayBus.state.collect { state ->
                 orbView?.setLyraState(state)
                 glowView?.setLyraState(state)
-                // Mute the mic while Lyra is speaking or the in-app mic is active.
+                updateHud(state)
+                // Mute the fallback recognizer while Lyra is speaking or busy.
                 if (state == LyraState.SPEAKING || state == LyraState.THINKING || state == LyraState.AUTOMATING) {
                     runCatching { recognizer?.stopListening() }
+                }
+            }
+        }
+        scope.launch {
+            LyraOverlayBus.caption.collect { text ->
+                hudCaptionView?.let { tv ->
+                    if (text.isBlank()) {
+                        tv.visibility = View.GONE
+                    } else {
+                        tv.text = text.take(120)
+                        tv.visibility = View.VISIBLE
+                    }
+                }
+            }
+        }
+        scope.launch {
+            LyraOverlayBus.muted.collect { isMuted ->
+                liveClient?.setMuted(isMuted)
+                hudMuteView?.text = if (isMuted) "Muted" else "Mute"
+                if (isMuted && liveClient?.isConnected() != true) {
+                    stopContinuousListening()
                 }
             }
         }
@@ -139,19 +176,66 @@ class LyraOverlayService : Service() {
                 }
             }
         }
-        startContinuousListening()
+        startLiveOrFallback()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_STOP) {
-            stopSelf()
-            return START_NOT_STICKY
+        when (intent?.action) {
+            ACTION_STOP -> {
+                stopSelf()
+                return START_NOT_STICKY
+            }
+            ACTION_TOGGLE_MUTE -> {
+                val next = !LyraOverlayBus.muted.value
+                LyraOverlayBus.muted.value = next
+                if (!next && liveClient?.isConnected() != true && !activeListening) {
+                    startContinuousListening()
+                }
+                return START_STICKY
+            }
+            ACTION_TOGGLE_CAMERA -> {
+                val hasCam = ContextCompat.checkSelfPermission(
+                    this,
+                    Manifest.permission.CAMERA
+                ) == PackageManager.PERMISSION_GRANTED
+                if (LyraOverlayBus.visionMode.value == "CAMERA") {
+                    visionHelper?.stopCamera()
+                    LyraOverlayBus.visionMode.value = "OFF"
+                } else if (hasCam) {
+                    val ok = visionHelper?.startCamera() == true
+                    LyraOverlayBus.visionMode.value = if (ok) "CAMERA" else "OFF"
+                    Toast.makeText(this, if (ok) "Camera vision ON (1 FPS)" else "Camera start failed", Toast.LENGTH_SHORT).show()
+                } else {
+                    Toast.makeText(this, "Grant Camera permission first", Toast.LENGTH_SHORT).show()
+                }
+                return START_STICKY
+            }
+            ACTION_START_SCREEN_SHARE -> {
+                val code = intent.getIntExtra(EXTRA_PROJECTION_CODE, Activity.RESULT_CANCELED)
+                @Suppress("DEPRECATION")
+                val data = intent.getParcelableExtra<Intent>(EXTRA_PROJECTION_DATA)
+                if (code == Activity.RESULT_OK && data != null) {
+                    hasMediaProjectionFgs = true
+                    startForegroundCompat()
+                    val ok = visionHelper?.startScreenShare(code, data) == true
+                    LyraOverlayBus.visionMode.value = if (ok) "SCREEN" else "OFF"
+                    Toast.makeText(this, if (ok) "Screen share ON (1 FPS)" else "Screen share failed", Toast.LENGTH_SHORT).show()
+                }
+                return START_STICKY
+            }
+            ACTION_STOP_VISION -> {
+                visionHelper?.stopAll()
+                LyraOverlayBus.visionMode.value = "OFF"
+                return START_STICKY
+            }
         }
         startForegroundCompat()
         if (orbView == null && Settings.canDrawOverlays(this)) {
             addViews()
         }
-        if (!activeListening) startContinuousListening()
+        if (liveClient?.isConnected() != true && !activeListening) {
+            startLiveOrFallback()
+        }
         return START_STICKY
     }
 
@@ -176,6 +260,10 @@ class LyraOverlayService : Service() {
 
     override fun onDestroy() {
         stopContinuousListening()
+        runCatching { visionHelper?.release() }
+        visionHelper = null
+        runCatching { liveClient?.release() }
+        liveClient = null
         runCatching { overlayVoice?.release() }
         overlayVoice = null
         overlayBrain = null
@@ -183,10 +271,19 @@ class LyraOverlayService : Service() {
         glowView?.stopAnim()
         orbView?.stopAnim()
         removeSafe(glowView)
+        removeSafe(hudView)
         removeSafe(orbView)
         glowView = null
+        hudView = null
+        hudBadgeView = null
+        hudCaptionView = null
+        hudMuteView = null
         orbView = null
         LyraOverlayBus.running.value = false
+        LyraOverlayBus.liveConnected.value = false
+        LyraOverlayBus.continuousMode.value = false
+        LyraOverlayBus.visionMode.value = "OFF"
+        LyraOverlayBus.caption.value = ""
         super.onDestroy()
     }
 
@@ -236,6 +333,126 @@ class LyraOverlayService : Service() {
             wm.addView(orb, orbParams)
             orbView = orb
         }
+
+        // Compact floating status badge + live caption + Mute/Pause button
+        val badge = TextView(this).apply {
+            text = "● LIVE"
+            setTextColor(Color.parseColor("#00E5FF"))
+            textSize = 10f
+            setTypeface(null, Typeface.BOLD)
+            setPadding(dp(8), dp(3), dp(8), dp(3))
+        }
+        val muteBtn = TextView(this).apply {
+            text = if (LyraOverlayBus.muted.value) "Muted" else "Mute"
+            setTextColor(Color.WHITE)
+            textSize = 10f
+            setPadding(dp(8), dp(3), dp(8), dp(3))
+            setOnClickListener {
+                val next = !LyraOverlayBus.muted.value
+                LyraOverlayBus.muted.value = next
+                if (!next && liveClient?.isConnected() != true && !activeListening) {
+                    startContinuousListening()
+                }
+            }
+        }
+        val topRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(badge)
+            addView(muteBtn)
+        }
+        val captionTv = TextView(this).apply {
+            text = ""
+            setTextColor(Color.parseColor("#E6F1FF"))
+            textSize = 11f
+            maxLines = 2
+            setPadding(dp(8), dp(2), dp(8), dp(4))
+            visibility = View.GONE
+        }
+        val hud = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = android.graphics.drawable.GradientDrawable().apply {
+                setColor(Color.argb(205, 11, 16, 32))
+                cornerRadius = dp(14).toFloat()
+                setStroke(dp(1), Color.argb(140, 0, 229, 255))
+            }
+            addView(topRow)
+            addView(captionTv)
+        }
+        val hudParams = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            overlayType,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+            y = dp(42)
+        }
+        runCatching {
+            wm.addView(hud, hudParams)
+            hudView = hud
+            hudBadgeView = badge
+            hudCaptionView = captionTv
+            hudMuteView = muteBtn
+        }
+    }
+
+    private fun updateHud(state: LyraState) {
+        val badge = hudBadgeView ?: return
+        val mode = if (LyraOverlayBus.liveConnected.value) "LIVE" else "VOICE"
+        val (label, colorHex) = when (state) {
+            LyraState.LISTENING -> "● $mode • Listening" to "#00E5FF"
+            LyraState.SPEAKING -> "● $mode • Speaking" to "#FF4FD8"
+            LyraState.THINKING -> "● $mode • Thinking" to "#FFC857"
+            LyraState.AUTOMATING -> "● $mode • Acting" to "#4ADE80"
+            LyraState.IDLE -> "● $mode • Ready" to "#9B5CFF"
+        }
+        badge.text = label
+        badge.setTextColor(Color.parseColor(colorHex))
+    }
+
+    private fun startLiveOrFallback() {
+        val key = keyStore?.getKey()
+        val tools = toolExecutor
+        val hasMic = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!key.isNullOrBlank() && tools != null && hasMic) {
+            stopContinuousListening()
+            runCatching { liveClient?.release() }
+            val client = GeminiLiveClient(
+                apiKey = key,
+                tools = tools,
+                onState = { st -> scope.launch { LyraOverlayBus.state.value = st } },
+                onCaption = { text -> scope.launch { LyraOverlayBus.caption.value = text } },
+                onConnectionChanged = { ok ->
+                    scope.launch {
+                        LyraOverlayBus.liveConnected.value = ok
+                        updateHud(LyraOverlayBus.state.value)
+                    }
+                },
+                onFallbackNeeded = { reason ->
+                    scope.launch {
+                        LyraOverlayBus.liveConnected.value = false
+                        if (LyraOverlayBus.running.value && !LyraOverlayBus.muted.value) {
+                            Toast.makeText(
+                                this@LyraOverlayService,
+                                "Live API unavailable ($reason) — using hands-free voice",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                            startContinuousListening()
+                        }
+                    }
+                }
+            )
+            liveClient = client
+            client.connect()
+        } else {
+            startContinuousListening()
+        }
     }
 
     private fun orbTouchListener(params: WindowManager.LayoutParams): View.OnTouchListener {
@@ -274,11 +491,21 @@ class LyraOverlayService : Service() {
                             stopSelf()
                         }
                         !moved -> {
-                            if (activeListening) {
+                            val live = liveClient
+                            if (live != null && live.isConnected()) {
+                                val nextMute = !LyraOverlayBus.muted.value
+                                LyraOverlayBus.muted.value = nextMute
+                                Toast.makeText(
+                                    this,
+                                    if (nextMute) "Live mic muted (tap to unmute)" else "Live mic active",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            } else if (activeListening) {
                                 stopContinuousListening()
                                 Toast.makeText(this, "Live Orb mic paused (tap to resume)", Toast.LENGTH_SHORT).show()
                             } else {
-                                startContinuousListening()
+                                LyraOverlayBus.muted.value = false
+                                startLiveOrFallback()
                                 Toast.makeText(this, "Sun rahi hoon...", Toast.LENGTH_SHORT).show()
                             }
                         }
@@ -335,12 +562,9 @@ class LyraOverlayService : Service() {
                     this,
                     Manifest.permission.RECORD_AUDIO
                 ) == PackageManager.PERMISSION_GRANTED
-                val fgsType = if (hasMic) {
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE or
-                        ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
-                } else {
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
-                }
+                var fgsType = ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+                if (hasMic) fgsType = fgsType or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+                if (hasMediaProjectionFgs) fgsType = fgsType or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
                 startForeground(NOTIFICATION_ID, notification, fgsType)
             } else {
                 startForeground(NOTIFICATION_ID, notification)
@@ -523,10 +747,28 @@ class LyraOverlayService : Service() {
         const val CHANNEL_ID = "lyra_overlay"
         private const val NOTIFICATION_ID = 4001
         const val ACTION_STOP = "com.lyra.assistant.overlay.STOP"
+        const val ACTION_TOGGLE_MUTE = "com.lyra.assistant.overlay.TOGGLE_MUTE"
+        const val ACTION_TOGGLE_CAMERA = "com.lyra.assistant.overlay.TOGGLE_CAMERA"
+        const val ACTION_START_SCREEN_SHARE = "com.lyra.assistant.overlay.START_SCREEN_SHARE"
+        const val ACTION_STOP_VISION = "com.lyra.assistant.overlay.STOP_VISION"
         const val EXTRA_TOGGLE_LISTEN = "com.lyra.assistant.TOGGLE_LISTEN"
+        const val EXTRA_PROJECTION_CODE = "extra_projection_code"
+        const val EXTRA_PROJECTION_DATA = "extra_projection_data"
 
         fun start(context: Context) {
             ContextCompat.startForegroundService(context, Intent(context, LyraOverlayService::class.java))
+        }
+
+        fun sendAction(context: Context, action: String) {
+            ContextCompat.startForegroundService(context, Intent(context, LyraOverlayService::class.java).setAction(action))
+        }
+
+        fun startScreenShare(context: Context, resultCode: Int, data: Intent) {
+            val intent = Intent(context, LyraOverlayService::class.java)
+                .setAction(ACTION_START_SCREEN_SHARE)
+                .putExtra(EXTRA_PROJECTION_CODE, resultCode)
+                .putExtra(EXTRA_PROJECTION_DATA, data)
+            ContextCompat.startForegroundService(context, intent)
         }
 
         fun stop(context: Context) {
