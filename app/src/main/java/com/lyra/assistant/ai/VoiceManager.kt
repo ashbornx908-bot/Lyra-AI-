@@ -143,42 +143,7 @@ class VoiceManager(
     }
 
     private fun configureExpressiveHindiVoice(engine: TextToSpeech) {
-        val hiIn = Locale.forLanguageTag("hi-IN")
-        val langResult = engine.setLanguage(hiIn)
-        if (langResult == TextToSpeech.LANG_MISSING_DATA || langResult == TextToSpeech.LANG_NOT_SUPPORTED) {
-            val enIn = Locale.forLanguageTag("en-IN")
-            val enResult = engine.setLanguage(enIn)
-            if (enResult == TextToSpeech.LANG_MISSING_DATA || enResult == TextToSpeech.LANG_NOT_SUPPORTED) {
-                engine.setLanguage(Locale.US)
-            }
-        }
-        engine.setPitch(1.08f)
-        engine.setSpeechRate(1.05f)
-        pickBestFemaleHindiVoice(engine.voices.orEmpty())?.let { engine.voice = it }
-    }
-
-    private fun pickBestFemaleHindiVoice(voices: Set<Voice>): Voice? {
-        val installed = voices.filter { v ->
-            !v.features.orEmpty().contains(TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED)
-        }
-        val hiCandidates = installed.filter { v ->
-            v.locale?.language?.lowercase(Locale.ROOT) == "hi"
-        }
-        val pool = hiCandidates.ifEmpty {
-            installed.filter { v ->
-                v.locale?.language?.lowercase(Locale.ROOT) == "en" &&
-                    v.locale?.country.equals("IN", ignoreCase = true)
-            }
-        }
-        if (pool.isEmpty()) return null
-        return pool.maxByOrNull { v ->
-            val name = v.name.lowercase(Locale.ROOT)
-            var score = v.quality
-            if (name.contains("female") || name.contains("hia") || name.contains("hic") || name.contains("hie") || name.contains("ene")) score += 400
-            if (name.contains("neural") || name.contains("wavenet") || v.isNetworkConnectionRequired) score += 150
-            if (v.locale?.country.equals("IN", ignoreCase = true)) score += 100
-            score
-        }
+        LyraVoiceManager.configureTts(engine)
     }
 
     fun startListening() {
@@ -270,10 +235,11 @@ class VoiceManager(
             return
         }
         val baseId = "lyra-${System.nanoTime()}"
+        val params = LyraVoiceManager.ttsParams()
         chunks.forEachIndexed { idx, chunk ->
             val mode = if (idx == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
             val id = if (idx == chunks.lastIndex) "$baseId-final" else "$baseId-$idx"
-            engine.speak(chunk, mode, null, id)
+            engine.speak(chunk, mode, params, id)
         }
     }
 

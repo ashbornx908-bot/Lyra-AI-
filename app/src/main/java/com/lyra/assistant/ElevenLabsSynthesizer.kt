@@ -5,6 +5,7 @@ import android.media.AudioAttributes
 import android.media.MediaPlayer
 import android.util.Log
 import android.widget.Toast
+import com.lyra.assistant.ai.LyraVoiceManager
 import com.lyra.assistant.ai.SpeechSynthesizer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -24,7 +25,7 @@ import kotlin.io.readText
 class ElevenLabsSynthesizer(private val context: Context) : SpeechSynthesizer {
 
     companion object {
-        const val DEFAULT_VOICE_ID = "zSmsjFGHDeq7I5MQEsJs" // Anika
+        const val DEFAULT_VOICE_ID = LyraVoiceManager.ELEVENLABS_VOICE_ID // Anika
         private const val MODEL_ID = "eleven_multilingual_v2"
     }
 
@@ -92,12 +93,7 @@ class ElevenLabsSynthesizer(private val context: Context) : SpeechSynthesizer {
                         }
                         mediaPlayer?.release()
                         mediaPlayer = MediaPlayer().apply {
-                            setAudioAttributes(
-                                AudioAttributes.Builder()
-                                    .setUsage(AudioAttributes.USAGE_MEDIA)
-                                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                                    .build()
-                            )
+                            LyraVoiceManager.configureMediaPlayer(this)
                             setDataSource(tempFile.absolutePath)
                             setOnErrorListener { _, _, _ ->
                                 onError()

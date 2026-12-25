@@ -170,7 +170,7 @@ class GeminiLiveClient(
                             "voiceConfig",
                             JSONObject().put(
                                 "prebuiltVoiceConfig",
-                                JSONObject().put("voiceName", "Kore")
+                                JSONObject().put("voiceName", LyraVoiceManager.GEMINI_LIVE_VOICE_NAME)
                             )
                         )
                     )
@@ -401,12 +401,7 @@ class GeminiLiveClient(
 
         val track = runCatching {
             AudioTrack.Builder()
-                .setAudioAttributes(
-                    AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                        .build()
-                )
+                .setAudioAttributes(LyraVoiceManager.speechAudioAttributes())
                 .setAudioFormat(
                     AudioFormat.Builder()
                         .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
@@ -419,6 +414,7 @@ class GeminiLiveClient(
                 .build()
         }.getOrNull() ?: return
 
+        LyraVoiceManager.configureAudioTrack(track)
         audioTrack = track
         track.play()
     }
