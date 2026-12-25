@@ -2,10 +2,12 @@ package com.lyra.assistant.actions
 
 import android.app.SearchManager
 import android.content.Context
+import android.media.AudioManager
 import android.provider.MediaStore
 import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
+import android.view.KeyEvent
 import android.accessibilityservice.AccessibilityService
 import android.os.Build
 
@@ -76,6 +78,28 @@ object PhoneActions {
         }
         if (lower.contains("accessibility")) {
             return openIntent(context, Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS), "Accessibility settings khol diya. Wahan Lyra enable kar do.")
+        }
+
+        // --- Instant Media Playback Controls (works with YouTube, Spotify, etc.) ---
+        if (lower == "pause" || lower == "pause music" || lower == "pause song" || lower == "pause video" ||
+            lower == "resume" || lower == "play" || lower == "gaana roko" || lower == "video roko" || lower == "gaana chalu karo"
+        ) {
+            return sendMediaKey(context, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, "Media play/pause kar diya!")
+        }
+        if (lower == "next song" || lower == "next video" || lower == "next" || lower.contains("agla gaana") || lower.contains("next track")) {
+            return sendMediaKey(context, KeyEvent.KEYCODE_MEDIA_NEXT, "Next track par skip kar diya!")
+        }
+        if (lower == "previous song" || lower == "previous video" || lower == "previous" || lower.contains("pichhla gaana") || lower.contains("pichla gaana")) {
+            return sendMediaKey(context, KeyEvent.KEYCODE_MEDIA_PREVIOUS, "Previous track chala diya!")
+        }
+        if (lower.startsWith("swipe ")) {
+            val dir = lower.removePrefix("swipe ").trim()
+            if (acc != null) {
+                val ok = acc.swipe(dir)
+                return if (ok) "Screen $dir swipe kar diya." else "Swipe nahi ho paaya."
+            }
+            ScreenAgent.ensureAccessibilityEnabled(context)
+            return "Swipe karne ke liye Accessibility settings mein Lyra enable karo."
         }
 
         // --- Screen Reader (let Gemini summarize when Accessibility is ON) ---
@@ -196,6 +220,17 @@ object PhoneActions {
         }
 
         return null
+    }
+
+    private fun sendMediaKey(context: Context, keyCode: Int, successMsg: String): String {
+        return try {
+            val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, keyCode))
+            am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, keyCode))
+            successMsg
+        } catch (e: Exception) {
+            "Media control nahi chal paaya: ${e.message}"
+        }
     }
 
     private fun openIntent(context: Context, intent: Intent, successMsg: String): String {

@@ -1,6 +1,9 @@
 package com.lyra.assistant.actions
 
 import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.GestureDescription
+import android.graphics.Path
+import android.graphics.Rect
 import android.os.Bundle
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
@@ -135,5 +138,93 @@ class LyraAccessibilityService : AccessibilityService() {
     fun scrollScreen(direction: String): String {
         val down = !direction.equals("up", ignoreCase = true)
         return if (scroll(down)) "ok: scrolled ${if (down) "down" else "up"}" else "error: nothing scrollable on screen"
+    }
+
+    /** Dispatches a single touch tap at absolute screen pixel coordinates. */
+    fun tapAt(x: Float, y: Float): Boolean {
+        val dm = resources.displayMetrics
+        val safeX = x.coerceIn(1f, (dm.widthPixels - 1).coerceAtLeast(1).toFloat())
+        val safeY = y.coerceIn(1f, (dm.heightPixels - 1).coerceAtLeast(1).toFloat())
+        val path = Path().apply { moveTo(safeX, safeY) }
+        val stroke = GestureDescription.StrokeDescription(path, 0L, 60L)
+        return dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
+    }
+
+    /** Dispatches a tap using 0–100 screen percentages (works on any resolution). */
+    fun tapPercent(xPercent: Float, yPercent: Float): Boolean {
+        val dm = resources.displayMetrics
+        val x = dm.widthPixels * (xPercent.coerceIn(1f, 99f) / 100f)
+        val y = dm.heightPixels * (yPercent.coerceIn(1f, 99f) / 100f)
+        return tapAt(x, y)
+    }
+
+    /** Dispatches a touch swipe gesture in the requested direction (up/down/left/right). */
+    fun swipe(direction: String, durationMs: Long = 320L): Boolean {
+        val dm = resources.displayMetrics
+        val w = dm.widthPixels.toFloat()
+        val h = dm.heightPixels.toFloat()
+        val (x1, y1, x2, y2) = when (direction.lowercase().trim()) {
+            "up" -> listOf(w * 0.5f, h * 0.75f, w * 0.5f, h * 0.25f)
+            "down" -> listOf(w * 0.5f, h * 0.30f, w * 0.5f, h * 0.78f)
+            "left" -> listOf(w * 0.82f, h * 0.5f, w * 0.18f, h * 0.5f)
+            "right" -> listOf(w * 0.18f, h * 0.5f, w * 0.82f, h * 0.5f)
+            else -> listOf(w * 0.5f, h * 0.75f, w * 0.5f, h * 0.25f)
+        }
+        val path = Path().apply {
+            moveTo(x1, y1)
+            lineTo(x2, y2)
+        }
+        val stroke = GestureDescription.StrokeDescription(path, 0L, durationMs.coerceIn(100L, 1000L))
+        return dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
+    }
+
+    /** Attempts to tap a Play button or first playable video/song result inside YouTube or Spotify. */
+    fun playFirstMediaResult(packageName: String): Boolean {
+        val root = rootInActiveWindow ?: return false
+        if (root.packageName?.toString() != packageName) return false
+
+        // 1. Prefer an explicit "Play" button first
+        val playLabels = listOf("Play", "Play all", "Shuffle play")
+        for (label in playLabels) {
+            val matches = root.findAccessibilityNodeInfosByText(label)
+            for (node in matches) {
+                if (node.isPassword) continue
+                var cur: AccessibilityNodeInfo? = node
+                while (cur != null) {
+                    if (cur.isClickable) {
+                        if (cur.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
+                        break
+                    }
+                    cur = cur.parent
+                }
+            }
+        }
+
+        // 2. Otherwise pick the first substantial clickable card in the content area (skip top search bar)
+        val minY = (resources.displayMetrics.heightPixels * 0.16f).toInt()
+        val maxY = (resources.displayMetrics.heightPixels * 0.82f).toInt()
+        val minWidth = (resources.displayMetrics.widthPixels * 0.35f).toInt()
+        val rect = Rect()
+        fun findCard(node: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
+            if (node == null || node.isPassword) return null
+            if (node.isClickable && !node.isEditable) {
+                node.getBoundsInScreen(rect)
+                val height = rect.bottom - rect.top
+                val width = rect.right - rect.left
+                if (rect.top >= minY && rect.top <= maxY && width >= minWidth && height in 80..900) {
+                    return node
+                }
+            }
+            for (i in 0 until node.childCount) {
+                findCard(node.getChild(i))?.let { return it }
+            }
+            return null
+        }
+        findCard(root)?.let { card ->
+            if (card.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
+            card.getBoundsInScreen(rect)
+            return tapAt(rect.exactCenterX(), rect.exactCenterY())
+        }
+        return false
     }
 }

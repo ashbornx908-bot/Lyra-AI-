@@ -54,7 +54,7 @@ object ScreenAgent {
                 appendLine(screen)
                 appendLine()
                 appendLine("Reply with ONLY ONE compact JSON object (no markdown, no explanation):")
-                appendLine("""{"action":"open_app|click|type|scroll|back|home|wait|done","value":"text if needed","say":"short Hinglish message when done"}""")
+                appendLine("""{"action":"open_app|click|tap|type|scroll|swipe|back|home|wait|done","value":"text, direction, or x,y percent (e.g. 50,35)","say":"short Hinglish message when done"}""")
             }
 
             val raw = try {
@@ -88,6 +88,18 @@ object ScreenAgent {
                     val ok = acc.clickByText(value)
                     history.add("click($value)=$ok")
                     delay(1200)
+                }
+                "tap" -> {
+                    val parts = value.split(",").mapNotNull { it.trim().toFloatOrNull() }
+                    val ok = if (parts.size == 2) acc.tapPercent(parts[0], parts[1]) else false
+                    history.add("tap($value)=$ok")
+                    delay(1200)
+                }
+                "swipe" -> {
+                    val dir = value.ifBlank { "up" }
+                    val ok = acc.swipe(dir)
+                    history.add("swipe($dir)=$ok")
+                    delay(1000)
                 }
                 "type" -> {
                     val ok = acc.typeText(value)

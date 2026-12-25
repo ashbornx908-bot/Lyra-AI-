@@ -41,7 +41,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -391,20 +391,62 @@ private fun NeonEdgeGlowOverlay(state: LyraState) {
         animationSpec = infiniteRepeatable(tween(if (active) 2200 else 5000, easing = LinearEasing)),
         label = "edgeAngle"
     )
+    val glowColors = remember {
+        intArrayOf(
+            android.graphics.Color.parseColor("#00E5FF"),
+            android.graphics.Color.parseColor("#7C4DFF"),
+            android.graphics.Color.parseColor("#FF4FD8"),
+            android.graphics.Color.parseColor("#00FFA3"),
+            android.graphics.Color.parseColor("#00E5FF")
+        )
+    }
+    val glowPaint = remember {
+        android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            style = android.graphics.Paint.Style.STROKE
+        }
+    }
+    val corePaint = remember {
+        android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            style = android.graphics.Paint.Style.STROKE
+        }
+    }
+    val rect = remember { android.graphics.RectF() }
+    val shaderMatrix = remember { android.graphics.Matrix() }
+    val shaderState = remember { arrayOfNulls<android.graphics.SweepGradient>(1) }
+    val sizeState = remember { FloatArray(2) }
+
     Canvas(modifier = Modifier.fillMaxSize()) {
-        val stroke = (if (active) 4.5.dp else 2.5.dp).toPx()
+        val w = size.width
+        val h = size.height
+        if (w <= 0f || h <= 0f) return@Canvas
+
+        var shader = shaderState[0]
+        if (shader == null || sizeState[0] != w || sizeState[1] != h) {
+            shader = android.graphics.SweepGradient(w / 2f, h / 2f, glowColors, null)
+            shaderState[0] = shader
+            sizeState[0] = w
+            sizeState[1] = h
+        }
+        shaderMatrix.setRotate(angle, w / 2f, h / 2f)
+        shader.setLocalMatrix(shaderMatrix)
+
+        val coreStroke = (if (active) 4.dp else 2.5.dp).toPx()
+        val softStroke = coreStroke * 3f
         val corner = 26.dp.toPx()
-        val colors = listOf(Color(0xFF00E5FF), Color(0xFF7C4DFF), Color(0xFFFF4FD8), Color(0xFF00FFA3), Color(0xFF00E5FF))
-        val brush = Brush.sweepGradient(colors = colors, center = center)
-        rotate(degrees = angle, pivot = center) {
-            drawRoundRect(
-                brush = brush,
-                topLeft = Offset(stroke / 2f, stroke / 2f),
-                size = androidx.compose.ui.geometry.Size(size.width - stroke, size.height - stroke),
-                cornerRadius = CornerRadius(corner, corner),
-                style = Stroke(width = stroke),
-                alpha = if (active) 0.9f else 0.55f
-            )
+
+        drawIntoCanvas { canvas ->
+            val native = canvas.nativeCanvas
+            glowPaint.shader = shader
+            glowPaint.strokeWidth = softStroke
+            glowPaint.alpha = if (active) 110 else 65
+            rect.set(softStroke / 2f, softStroke / 2f, w - softStroke / 2f, h - softStroke / 2f)
+            native.drawRoundRect(rect, corner, corner, glowPaint)
+
+            corePaint.shader = shader
+            corePaint.strokeWidth = coreStroke
+            corePaint.alpha = if (active) 240 else 175
+            rect.set(coreStroke / 2f, coreStroke / 2f, w - coreStroke / 2f, h - coreStroke / 2f)
+            native.drawRoundRect(rect, corner, corner, corePaint)
         }
     }
 }

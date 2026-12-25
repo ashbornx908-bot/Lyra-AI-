@@ -3,17 +3,20 @@ package com.lyra.assistant.automation
 import android.app.SearchManager
 import android.content.Context
 import android.content.Intent
+import android.media.AudioManager
 import android.os.Build
 import android.provider.CalendarContract
 import android.provider.ContactsContract
 import android.provider.MediaStore
 import android.provider.Telephony
 import android.telephony.SmsManager
+import android.view.KeyEvent
 import android.net.Uri
 import com.lyra.assistant.actions.LyraAccessibilityService
 import com.lyra.assistant.ai.GeminiClient
 import com.lyra.assistant.ai.PromptExpander
 import com.lyra.assistant.ai.ToolExecutor
+import kotlinx.coroutines.delay
 import org.json.JSONObject
 import java.io.IOException
 
@@ -57,6 +60,18 @@ class LyraToolExecutor(
             "click_text" -> LyraAccessibilityService.instance?.clickByTextResult(args.optString("text")) ?: "error: Accessibility Service is not active"
             "type_text" -> LyraAccessibilityService.instance?.typeIntoFocused(args.optString("text")) ?: "error: Accessibility Service is not active"
             "scroll_screen" -> LyraAccessibilityService.instance?.scrollScreen(args.optString("direction", "down")) ?: "error: Accessibility Service is not active"
+            "tap_screen" -> {
+                val x = args.optDouble("x_percent", 50.0).toFloat()
+                val y = args.optDouble("y_percent", 50.0).toFloat()
+                if (LyraAccessibilityService.instance?.tapPercent(x, y) == true) "ok: tapped at ($x%, $y%)"
+                else "error: Accessibility Service is not active or gesture failed"
+            }
+            "swipe_screen" -> {
+                val dir = args.optString("direction", "up")
+                if (LyraAccessibilityService.instance?.swipe(dir) == true) "ok: swiped $dir"
+                else "error: Accessibility Service is not active or gesture failed"
+            }
+            "media_control" -> controlMedia(args.optString("action", "play_pause"))
             "press_back" -> if (LyraAccessibilityService.instance?.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK) == true) "ok: pressed back" else "error: failed"
             "press_home" -> if (LyraAccessibilityService.instance?.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_HOME) == true) "ok: pressed home" else "error: failed"
             "answer_call" -> com.lyra.assistant.calls.CallManager.answerCall(context)
@@ -125,7 +140,7 @@ class LyraToolExecutor(
         }
     }
 
-    private fun playYouTube(query: String): String {
+    private suspend fun playYouTube(query: String): String {
         val q = query.trim().ifEmpty { "trending music" }
         val playIntent = Intent(MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH).apply {
             setPackage("com.google.android.youtube")
@@ -140,15 +155,25 @@ class LyraToolExecutor(
         }
         val webIntent = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com/results?search_query=" + Uri.encode(q)))
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        return when {
-            runCatching { context.startActivity(playIntent) }.isSuccess -> "ok: playing '$q' on YouTube"
-            runCatching { context.startActivity(searchIntent) }.isSuccess -> "ok: opened YouTube search for '$q'"
-            runCatching { context.startActivity(webIntent) }.isSuccess -> "ok: opened YouTube in browser for '$q'"
-            else -> "error: could not open YouTube"
+        val launched = when {
+            runCatching { context.startActivity(playIntent) }.isSuccess -> "app"
+            runCatching { context.startActivity(searchIntent) }.isSuccess -> "search"
+            runCatching { context.startActivity(webIntent) }.isSuccess -> "web"
+            else -> return "error: could not open YouTube"
+        }
+        if (launched != "web" && LyraAccessibilityService.instance != null) {
+            delay(2_200L)
+            val tapped = LyraAccessibilityService.instance?.playFirstMediaResult("com.google.android.youtube") == true
+            if (tapped) return "ok: opened and started playing '$q' on YouTube"
+        }
+        return when (launched) {
+            "app" -> "ok: playing '$q' on YouTube"
+            "search" -> "ok: opened YouTube search for '$q'"
+            else -> "ok: opened YouTube in browser for '$q'"
         }
     }
 
-    private fun playSpotify(query: String): String {
+    private suspend fun playSpotify(query: String): String {
         val q = query.trim().ifEmpty { "top hits" }
         val playIntent = Intent(MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH).apply {
             setPackage("com.spotify.music")
@@ -160,11 +185,39 @@ class LyraToolExecutor(
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         val webIntent = Intent(Intent.ACTION_VIEW, Uri.parse("https://open.spotify.com/search/" + Uri.encode(q)))
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        return when {
-            runCatching { context.startActivity(playIntent) }.isSuccess -> "ok: playing '$q' on Spotify"
-            runCatching { context.startActivity(uriIntent) }.isSuccess -> "ok: opened Spotify search for '$q'"
-            runCatching { context.startActivity(webIntent) }.isSuccess -> "ok: opened Spotify in browser for '$q'"
-            else -> "error: could not open Spotify"
+        val launched = when {
+            runCatching { context.startActivity(playIntent) }.isSuccess -> "app"
+            runCatching { context.startActivity(uriIntent) }.isSuccess -> "search"
+            runCatching { context.startActivity(webIntent) }.isSuccess -> "web"
+            else -> return "error: could not open Spotify"
+        }
+        if (launched != "web" && LyraAccessibilityService.instance != null) {
+            delay(2_200L)
+            val tapped = LyraAccessibilityService.instance?.playFirstMediaResult("com.spotify.music") == true
+            if (tapped) return "ok: opened and started playing '$q' on Spotify"
+        }
+        return when (launched) {
+            "app" -> "ok: playing '$q' on Spotify"
+            "search" -> "ok: opened Spotify search for '$q'"
+            else -> "ok: opened Spotify in browser for '$q'"
+        }
+    }
+
+    private fun controlMedia(action: String): String {
+        val keyCode = when (action.lowercase().trim()) {
+            "play", "pause", "play_pause", "resume" -> KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE
+            "next", "skip" -> KeyEvent.KEYCODE_MEDIA_NEXT
+            "prev", "previous", "back" -> KeyEvent.KEYCODE_MEDIA_PREVIOUS
+            "stop" -> KeyEvent.KEYCODE_MEDIA_STOP
+            else -> return "error: unknown media action '$action'"
+        }
+        return try {
+            val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, keyCode))
+            am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, keyCode))
+            "ok: media action '$action' sent"
+        } catch (e: Exception) {
+            "error controlling media: ${e.message}"
         }
     }
 
