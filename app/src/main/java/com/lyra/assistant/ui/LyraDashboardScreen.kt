@@ -268,6 +268,8 @@ fun LyraDashboardScreen(
         SettingsDialog(
             overlayRunning = overlayRunning,
             accessibilityOn = LyraAccessibilityService.instance != null,
+            hasElevenLabsKey = !ctx.getSharedPreferences("lyra_prefs", Context.MODE_PRIVATE)
+                .getString("elevenlabs_api_key", "").isNullOrBlank(),
             onDismiss = { showSettings = false },
             onSaveKey = { key -> onSaveApiKey(key); showSettings = false },
             onSaveElevenLabsKey = { eleven ->
@@ -275,6 +277,14 @@ fun LyraDashboardScreen(
                     .edit()
                     .putString("elevenlabs_api_key", eleven.trim())
                     .commit()
+                showSettings = false
+            },
+            onClearElevenLabsKey = {
+                ctx.getSharedPreferences("lyra_prefs", Context.MODE_PRIVATE)
+                    .edit()
+                    .remove("elevenlabs_api_key")
+                    .commit()
+                Toast.makeText(ctx, "Switched to free phone female voice", Toast.LENGTH_SHORT).show()
                 showSettings = false
             },
             onToggleOverlay = onOrbToggleClick,
@@ -754,9 +764,11 @@ private fun MicOrb(state: LyraState, onClick: () -> Unit) {
 private fun SettingsDialog(
     overlayRunning: Boolean,
     accessibilityOn: Boolean,
+    hasElevenLabsKey: Boolean = false,
     onDismiss: () -> Unit,
     onSaveKey: (String) -> Unit,
     onSaveElevenLabsKey: (String) -> Unit = {},
+    onClearElevenLabsKey: () -> Unit = {},
     onToggleOverlay: () -> Unit,
     onOpenAccessibility: () -> Unit
 ) {
@@ -770,7 +782,19 @@ private fun SettingsDialog(
                 Spacer(Modifier.height(12.dp))
                 OutlinedTextField(value = key, onValueChange = { key = it }, singleLine = true, label = { Text("Gemini API key") })
                 Spacer(Modifier.height(10.dp))
-                OutlinedTextField(value = elevenKey, onValueChange = { elevenKey = it }, singleLine = true, label = { Text("ElevenLabs API key (Anika)") })
+                OutlinedTextField(
+                    value = elevenKey,
+                    onValueChange = { elevenKey = it },
+                    singleLine = true,
+                    label = { Text(if (hasElevenLabsKey) "Update ElevenLabs key (optional)" else "ElevenLabs API key (optional)") }
+                )
+                if (hasElevenLabsKey) {
+                    TextButton(onClick = onClearElevenLabsKey) {
+                        Text("Use free phone female voice (clear ElevenLabs key)", color = LyraCyan, style = MaterialTheme.typography.labelMedium)
+                    }
+                } else {
+                    Text("Using free phone female voice (no ElevenLabs key needed).", style = MaterialTheme.typography.bodySmall, color = LyraMuted)
+                }
                 Spacer(Modifier.height(12.dp))
                 Row(modifier = Modifier.fillMaxWidth()) {
                     OutlinedButton(onClick = onOpenAccessibility, shape = RoundedCornerShape(50)) {

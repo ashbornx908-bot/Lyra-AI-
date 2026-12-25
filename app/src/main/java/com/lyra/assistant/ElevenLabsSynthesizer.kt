@@ -30,6 +30,8 @@ class ElevenLabsSynthesizer(private val context: Context) : SpeechSynthesizer {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var mediaPlayer: MediaPlayer? = null
+    @Volatile
+    private var failedAuthKey: String? = null
 
     override fun speak(text: String, onDone: () -> Unit) {
         speak(text, onDone, onError = onDone)
@@ -37,10 +39,10 @@ class ElevenLabsSynthesizer(private val context: Context) : SpeechSynthesizer {
 
     override fun speak(text: String, onDone: () -> Unit, onError: () -> Unit) {
         val prefs = context.getSharedPreferences("lyra_prefs", Context.MODE_PRIVATE)
-        val apiKey = prefs.getString("elevenlabs_api_key", "") ?: ""
+        val apiKey = prefs.getString("elevenlabs_api_key", "")?.trim().orEmpty()
         val voiceId = DEFAULT_VOICE_ID
 
-        if (apiKey.isBlank()) {
+        if (apiKey.isBlank() || apiKey == failedAuthKey) {
             onError()
             return
         }
@@ -108,9 +110,21 @@ class ElevenLabsSynthesizer(private val context: Context) : SpeechSynthesizer {
                     }
                 } else {
                     Log.e("ElevenLabsSynthesizer", "TTS failed HTTP $code for voiceId=$voiceId")
-                    withContext(Dispatchers.Main) {
-                        Toast.makeText(context, "ElevenLabs error ($code), using phone voice", Toast.LENGTH_SHORT).show()
-                        onError()
+                    if (code == 401 || code == 403) {
+                        failedAuthKey = apiKey
+                        withContext(Dispatchers.Main) {
+                            Toast.makeText(
+                                context,
+                                "ElevenLabs key invalid ($code) — switched to phone female voice. Update/clear key in Settings.",
+                                Toast.LENGTH_LONG
+                            ).show()
+                            onError()
+                        }
+                    } else {
+                        withContext(Dispatchers.Main) {
+                            Toast.makeText(context, "ElevenLabs error ($code), using phone voice", Toast.LENGTH_SHORT).show()
+                            onError()
+                        }
                     }
                 }
             } catch (e: Exception) {

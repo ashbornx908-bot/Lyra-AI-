@@ -30,7 +30,13 @@ import android.view.animation.LinearInterpolator
 import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
+import com.lyra.assistant.ElevenLabsSynthesizer
 import com.lyra.assistant.MainActivity
+import com.lyra.assistant.ai.ApiKeyStore
+import com.lyra.assistant.ai.GeminiClient
+import com.lyra.assistant.ai.LyraBrain
+import com.lyra.assistant.ai.VoiceManager
+import com.lyra.assistant.automation.LyraToolExecutor
 import com.lyra.assistant.ui.LyraOverlayBus
 import com.lyra.assistant.ui.LyraState
 import kotlinx.coroutines.CoroutineScope
@@ -51,6 +57,11 @@ class LyraOverlayService : Service() {
     private var recognizer: SpeechRecognizer? = null
     private var orbView: FloatingLiveOrbView? = null
     private var glowView: NeonEdgeGlowView? = null
+    private var keyStore: ApiKeyStore? = null
+    private var toolExecutor: LyraToolExecutor? = null
+    private var overlayVoice: VoiceManager? = null
+    private var overlayBrain: LyraBrain? = null
+    private var lastBrainKey: String? = null
 
     /** When true, the mic keeps reopening in a loop until the user stops the orb. */
     private var activeListening = false
@@ -96,6 +107,19 @@ class LyraOverlayService : Service() {
             return
         }
         addViews()
+        keyStore = ApiKeyStore(applicationContext)
+        toolExecutor = LyraToolExecutor(applicationContext) { keyStore?.getKey() }
+        overlayVoice = VoiceManager(
+            context = applicationContext,
+            externalSynthesizer = ElevenLabsSynthesizer(applicationContext),
+            onSpeechResult = {},
+            onFailure = {},
+            onSpeakingDone = {
+                if (!LyraOverlayBus.appMicActive.value) {
+                    LyraOverlayBus.state.value = LyraState.IDLE
+                }
+            }
+        )
         LyraOverlayBus.running.value = true
         scope.launch {
             LyraOverlayBus.state.collect { state ->
@@ -152,6 +176,9 @@ class LyraOverlayService : Service() {
 
     override fun onDestroy() {
         stopContinuousListening()
+        runCatching { overlayVoice?.release() }
+        overlayVoice = null
+        overlayBrain = null
         scope.cancel()
         glowView?.stopAnim()
         orbView?.stopAnim()
@@ -432,29 +459,63 @@ class LyraOverlayService : Service() {
         recognizer = null
     }
 
+    private fun getOrCreateBrain(): LyraBrain? {
+        val key = keyStore?.getKey() ?: return null
+        val tools = toolExecutor ?: return null
+        if (overlayBrain == null || lastBrainKey != key) {
+            lastBrainKey = key
+            overlayBrain = LyraBrain(GeminiClient(key), tools) { running ->
+                LyraOverlayBus.state.value = if (running) LyraState.AUTOMATING else LyraState.THINKING
+            }
+        }
+        return overlayBrain
+    }
+
+    private fun speakFromOverlay(text: String) {
+        val clean = text.trim()
+        if (clean.isEmpty()) return
+        LyraOverlayBus.state.value = LyraState.SPEAKING
+        overlayVoice?.speak(clean) ?: run {
+            LyraOverlayBus.state.value = LyraState.IDLE
+        }
+    }
+
+    /**
+     * Handles voice commands directly inside the floating orb service WITHOUT bringing
+     * MainActivity to the foreground, so AccessibilityService can read & tap the active app.
+     */
     private fun handleRecognizedResult(results: Bundle?) {
         val spoken = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.trim()
         if (spoken.isNullOrEmpty()) return
-        val lower = spoken.lowercase()
-        val isScreenRead = lower.contains("read screen") || lower.contains("screen padh") ||
-            lower.contains("kya dikh raha") || lower.contains("screen par kya") || lower.contains("screen pe kya")
-        if (isScreenRead) {
-            val launch = Intent(this@LyraOverlayService, MainActivity::class.java).apply {
-                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
-                putExtra("extra_voice_text", spoken)
-            }
-            startActivity(launch)
-            return
-        }
+
+        // 1. Direct instant actions (vague play, YouTube/Spotify, swipe, click, media keys, screenshot)
         val actionResult = PhoneActions.tryExecute(this@LyraOverlayService, spoken)
         if (actionResult != null) {
             Toast.makeText(this@LyraOverlayService, actionResult, Toast.LENGTH_SHORT).show()
-        } else {
-            val launch = Intent(this@LyraOverlayService, MainActivity::class.java).apply {
-                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
-                putExtra("extra_voice_text", spoken)
+            speakFromOverlay(actionResult)
+            return
+        }
+
+        // 2. Ask Gemini right in the background — keep YouTube / target app in the foreground!
+        val brain = getOrCreateBrain()
+        if (brain == null) {
+            Toast.makeText(this@LyraOverlayService, "Pehle Lyra app mein Gemini API key daalo", Toast.LENGTH_SHORT).show()
+            return
+        }
+        LyraOverlayBus.state.value = LyraState.THINKING
+        scope.launch {
+            try {
+                val reply = brain.reply(spoken)
+                Toast.makeText(this@LyraOverlayService, reply.take(120), Toast.LENGTH_SHORT).show()
+                speakFromOverlay(reply)
+            } catch (e: Exception) {
+                Toast.makeText(
+                    this@LyraOverlayService,
+                    "Error: ${e.message?.take(80) ?: "unknown"}",
+                    Toast.LENGTH_SHORT
+                ).show()
+                LyraOverlayBus.state.value = LyraState.IDLE
             }
-            startActivity(launch)
         }
     }
 

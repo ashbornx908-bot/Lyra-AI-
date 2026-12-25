@@ -84,15 +84,23 @@ class VoiceManager(
     }
 
     private fun pickBestFemaleHindiVoice(voices: Set<Voice>): Voice? {
-        val candidates = voices.filter { v ->
-            val lang = v.locale?.language?.lowercase(Locale.ROOT).orEmpty()
-            lang == "hi" && !v.features.orEmpty().contains(TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED)
+        val installed = voices.filter { v ->
+            !v.features.orEmpty().contains(TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED)
         }
-        if (candidates.isEmpty()) return null
-        return candidates.maxByOrNull { v ->
+        val hiCandidates = installed.filter { v ->
+            v.locale?.language?.lowercase(Locale.ROOT) == "hi"
+        }
+        val pool = hiCandidates.ifEmpty {
+            installed.filter { v ->
+                v.locale?.language?.lowercase(Locale.ROOT) == "en" &&
+                    v.locale?.country.equals("IN", ignoreCase = true)
+            }
+        }
+        if (pool.isEmpty()) return null
+        return pool.maxByOrNull { v ->
             val name = v.name.lowercase(Locale.ROOT)
             var score = v.quality
-            if (name.contains("female") || name.contains("hia") || name.contains("hic") || name.contains("hie")) score += 400
+            if (name.contains("female") || name.contains("hia") || name.contains("hic") || name.contains("hie") || name.contains("ene")) score += 400
             if (name.contains("neural") || name.contains("wavenet") || v.isNetworkConnectionRequired) score += 150
             if (v.locale?.country.equals("IN", ignoreCase = true)) score += 100
             score

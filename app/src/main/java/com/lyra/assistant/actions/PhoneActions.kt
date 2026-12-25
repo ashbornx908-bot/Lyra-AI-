@@ -102,6 +102,31 @@ object PhoneActions {
             return "Swipe karne ke liye Accessibility settings mein Lyra enable karo."
         }
 
+        // --- Vague "play one / first video / koi play karo" directly on current screen ---
+        val isVaguePlay = (
+            lower.contains("inmein se") || lower.contains("inme se") ||
+                lower.contains("koi video") || lower.contains("koi bhi video") ||
+                lower.contains("koi song") || lower.contains("koi bhi song") ||
+                lower.contains("ek video") || lower.contains("ek song") ||
+                lower.contains("first video") || lower.contains("first song") ||
+                lower.contains("play first") || lower.contains("play one") ||
+                lower.contains("play any") || lower.contains("ek play") ||
+                lower.contains("ye video") || lower.contains("yeh video") ||
+                lower.contains("is video")
+            ) && (
+            lower.contains("play") || lower.contains("chalao") || lower.contains("chala") ||
+                lower.contains("bajao") || lower.contains("lagao") || lower.contains("open")
+            )
+        if (isVaguePlay) {
+            if (acc != null) {
+                val activePkg = acc.rootInActiveWindow?.packageName?.toString()
+                val ok = acc.playFirstMediaResult(activePkg)
+                return if (ok) "Pehla video/song play kar diya!" else "Screen par koi playable video/song card nahi mila."
+            }
+            ScreenAgent.ensureAccessibilityEnabled(context)
+            return "Video play karne ke liye Accessibility settings mein Lyra enable karo."
+        }
+
         // --- Screen Reader (let Gemini summarize when Accessibility is ON) ---
         if (lower.contains("read screen") || lower.contains("screen padh") ||
             lower.contains("kya dikh raha") || lower.contains("screen par kya") || lower.contains("screen pe kya")

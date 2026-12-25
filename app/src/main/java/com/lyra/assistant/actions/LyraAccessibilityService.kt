@@ -68,19 +68,42 @@ class LyraAccessibilityService : AccessibilityService() {
         return if (items.isEmpty()) "(no readable elements)" else items.joinToString("\n")
     }
 
-    fun clickByText(target: String): Boolean {
+    fun clickByText(target: String): Boolean = clickNodeByText(target)
+
+    /**
+     * Searches rootInActiveWindow for a visible non-password node matching [text] by
+     * text or contentDescription, performs ACTION_CLICK on it (or its clickable parent),
+     * and falls back to tapping the center of its bounding box via dispatchGesture().
+     */
+    fun clickNodeByText(text: String): Boolean {
         val root = rootInActiveWindow ?: return false
-        val matches = root.findAccessibilityNodeInfosByText(target)
-        for (node in matches) {
-            var current: AccessibilityNodeInfo? = node
-            while (current != null) {
-                if (current.isClickable) {
-                    return current.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-                }
-                current = current.parent
+        val query = text.trim()
+        if (query.isEmpty()) return false
+        val rect = Rect()
+
+        fun findMatch(node: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
+            if (node == null || node.isPassword || !node.isVisibleToUser) return null
+            val nodeText = node.text?.toString().orEmpty()
+            val nodeDesc = node.contentDescription?.toString().orEmpty()
+            if (nodeText.contains(query, ignoreCase = true) || nodeDesc.contains(query, ignoreCase = true)) {
+                return node
             }
+            for (i in 0 until node.childCount) {
+                findMatch(node.getChild(i))?.let { return it }
+            }
+            return null
         }
-        return false
+
+        val target = findMatch(root) ?: return false
+        var current: AccessibilityNodeInfo? = target
+        while (current != null) {
+            if (current.isClickable && current.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                return true
+            }
+            current = current.parent
+        }
+        target.getBoundsInScreen(rect)
+        return if (!rect.isEmpty) tapScreen(rect.exactCenterX(), rect.exactCenterY()) else false
     }
 
     fun typeText(text: String): Boolean {
@@ -141,6 +164,9 @@ class LyraAccessibilityService : AccessibilityService() {
     }
 
     /** Dispatches a single touch tap at absolute screen pixel coordinates. */
+    fun tapScreen(x: Float, y: Float): Boolean = tapAt(x, y)
+
+    /** Dispatches a single touch tap at absolute screen pixel coordinates. */
     fun tapAt(x: Float, y: Float): Boolean {
         val dm = resources.displayMetrics
         val safeX = x.coerceIn(1f, (dm.widthPixels - 1).coerceAtLeast(1).toFloat())
@@ -178,17 +204,17 @@ class LyraAccessibilityService : AccessibilityService() {
         return dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
     }
 
-    /** Attempts to tap a Play button or first playable video/song result inside YouTube or Spotify. */
-    fun playFirstMediaResult(packageName: String): Boolean {
+    /** Attempts to tap a Play button or first playable video/song result on screen. */
+    fun playFirstMediaResult(packageName: String? = null): Boolean {
         val root = rootInActiveWindow ?: return false
-        if (root.packageName?.toString() != packageName) return false
+        if (packageName != null && root.packageName?.toString() != packageName) return false
 
         // 1. Prefer an explicit "Play" button first
         val playLabels = listOf("Play", "Play all", "Shuffle play")
         for (label in playLabels) {
             val matches = root.findAccessibilityNodeInfosByText(label)
             for (node in matches) {
-                if (node.isPassword) continue
+                if (node.isPassword || !node.isVisibleToUser) continue
                 var cur: AccessibilityNodeInfo? = node
                 while (cur != null) {
                     if (cur.isClickable) {
@@ -202,16 +228,16 @@ class LyraAccessibilityService : AccessibilityService() {
 
         // 2. Otherwise pick the first substantial clickable card in the content area (skip top search bar)
         val minY = (resources.displayMetrics.heightPixels * 0.16f).toInt()
-        val maxY = (resources.displayMetrics.heightPixels * 0.82f).toInt()
+        val maxY = (resources.displayMetrics.heightPixels * 0.85f).toInt()
         val minWidth = (resources.displayMetrics.widthPixels * 0.35f).toInt()
         val rect = Rect()
         fun findCard(node: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
-            if (node == null || node.isPassword) return null
+            if (node == null || node.isPassword || !node.isVisibleToUser) return null
             if (node.isClickable && !node.isEditable) {
                 node.getBoundsInScreen(rect)
                 val height = rect.bottom - rect.top
                 val width = rect.right - rect.left
-                if (rect.top >= minY && rect.top <= maxY && width >= minWidth && height in 80..900) {
+                if (rect.top >= minY && rect.top <= maxY && width >= minWidth && height in 80..950) {
                     return node
                 }
             }
@@ -223,7 +249,7 @@ class LyraAccessibilityService : AccessibilityService() {
         findCard(root)?.let { card ->
             if (card.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
             card.getBoundsInScreen(rect)
-            return tapAt(rect.exactCenterX(), rect.exactCenterY())
+            return if (!rect.isEmpty) tapScreen(rect.exactCenterX(), rect.exactCenterY()) else false
         }
         return false
     }
