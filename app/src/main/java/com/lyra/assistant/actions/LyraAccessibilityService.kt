@@ -32,6 +32,9 @@ class LyraAccessibilityService : AccessibilityService() {
     /** Returns a compact summary of visible clickable/text/input elements on screen. */
     fun dumpScreenText(maxItems: Int = 60): String {
         val root = rootInActiveWindow ?: return "(empty screen)"
+        if (CapabilityRegistry.isBlockedBankingPackage(root.packageName?.toString())) {
+            return "[BLOCKED] Banking/payment app screen reading is disabled for your security."
+        }
         val items = mutableListOf<String>()
 
         fun walk(node: AccessibilityNodeInfo?) {

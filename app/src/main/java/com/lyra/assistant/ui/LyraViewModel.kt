@@ -1,5 +1,6 @@
 package com.lyra.assistant.ui
 
+import com.lyra.assistant.actions.CommandRouter
 import com.lyra.assistant.actions.PhoneActions
 import com.lyra.assistant.actions.ScreenAgent
 
@@ -116,9 +117,14 @@ class LyraViewModel(application: Application) : AndroidViewModel(application) {
             setState(LyraState.IDLE)
             return
         }
-        val actionReply = PhoneActions.tryExecute(appContext, text)
+        val actionReply = CommandRouter.route(appContext, text)
         if (actionReply != null) {
             _lastReply.value = actionReply
+            if (actionReply.startsWith("Stopped all") || LyraOverlayBus.stealthMode.value) {
+                if (actionReply.startsWith("Stopped all")) voice.stopAll()
+                setState(LyraState.IDLE)
+                return
+            }
             setState(LyraState.SPEAKING)
             voice.speak(actionReply)
             return
@@ -142,8 +148,12 @@ class LyraViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 _lastReply.value = reply
                 _lastImage.value = LastImageStore.get(appContext)
-                setState(LyraState.SPEAKING)
-                voice.speak(reply)
+                if (LyraOverlayBus.stealthMode.value) {
+                    setState(LyraState.IDLE)
+                } else {
+                    setState(LyraState.SPEAKING)
+                    voice.speak(reply)
+                }
             } catch (e: Exception) {
                 _notice.value = "Kuch gadbad ho gayi: ${e.message ?: "unknown error"}"
                 setState(LyraState.IDLE)

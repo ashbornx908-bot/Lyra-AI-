@@ -43,7 +43,7 @@ class VoiceManager(
         }
     }
 
-    private fun scheduleRestartIfContinuous(delayMs: Long = 400L) {
+    private fun scheduleRestartIfContinuous(delayMs: Long = 600L) {
         mainHandler.removeCallbacks(restartRunnable)
         if (isContinuousMode && !isSpeaking) {
             mainHandler.postDelayed(restartRunnable, delayMs)
@@ -57,6 +57,8 @@ class VoiceManager(
         override fun onBufferReceived(buffer: ByteArray?) {}
         override fun onEndOfSpeech() {}
         override fun onError(error: Int) {
+            // Strictly ignore mic errors while TTS is speaking to prevent echo loops
+            if (isSpeaking) return
             when (error) {
                 SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> {
                     isContinuousMode = false
@@ -67,25 +69,27 @@ class VoiceManager(
                 SpeechRecognizer.ERROR_CLIENT,
                 SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> {
                     if (isContinuousMode) {
-                        scheduleRestartIfContinuous(400L)
+                        scheduleRestartIfContinuous(600L)
                     } else {
                         onFailure("Sun nahi paayi, dobara bolo")
                     }
                 }
                 else -> {
-                    if (isContinuousMode) scheduleRestartIfContinuous(400L)
+                    if (isContinuousMode) scheduleRestartIfContinuous(600L)
                     else onFailure("Sun nahi paayi, dobara bolo")
                 }
             }
         }
         override fun onResults(results: Bundle?) {
+            // Strictly ignore mic results while TTS is speaking (prevents self-triggering)
+            if (isSpeaking) return
             val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
             if (text.isNullOrBlank()) {
-                if (isContinuousMode) scheduleRestartIfContinuous(400L)
+                if (isContinuousMode) scheduleRestartIfContinuous(600L)
                 else onFailure("Sun nahi paayi, dobara bolo")
             } else {
                 onSpeechResult(text)
-                if (isContinuousMode && !isSpeaking) scheduleRestartIfContinuous(400L)
+                if (isContinuousMode && !isSpeaking) scheduleRestartIfContinuous(600L)
             }
         }
         override fun onPartialResults(partialResults: Bundle?) {}
@@ -107,23 +111,29 @@ class VoiceManager(
                         override fun onStart(utteranceId: String?) {
                             isSpeaking = true
                             mainHandler.removeCallbacks(restartRunnable)
-                            mainHandler.post { runCatching { recognizer?.cancel() } }
+                            mainHandler.post {
+                                runCatching {
+                                    recognizer?.stopListening()
+                                    recognizer?.cancel()
+                                }
+                            }
                         }
                         override fun onDone(utteranceId: String?) {
+                            if (utteranceId?.endsWith("-final") == false) return
                             isSpeaking = false
                             onSpeakingDone()
-                            scheduleRestartIfContinuous(400L)
+                            scheduleRestartIfContinuous(600L)
                         }
                         @Deprecated("Deprecated in Java")
                         override fun onError(utteranceId: String?) {
                             isSpeaking = false
                             onSpeakingDone()
-                            scheduleRestartIfContinuous(400L)
+                            scheduleRestartIfContinuous(600L)
                         }
                         override fun onError(utteranceId: String?, errorCode: Int) {
                             isSpeaking = false
                             onSpeakingDone()
-                            scheduleRestartIfContinuous(400L)
+                            scheduleRestartIfContinuous(600L)
                         }
                     })
                     ttsReady = true
@@ -190,7 +200,23 @@ class VoiceManager(
     fun stopContinuousListening() {
         isContinuousMode = false
         mainHandler.removeCallbacks(restartRunnable)
-        runCatching { recognizer?.cancel() }
+        runCatching {
+            recognizer?.stopListening()
+            recognizer?.cancel()
+        }
+    }
+
+    /** #12 STOP_ALL kill-switch: immediately halts TTS playback and mic recognition. */
+    fun stopAll() {
+        isContinuousMode = false
+        isSpeaking = false
+        mainHandler.removeCallbacksAndMessages(null)
+        runCatching {
+            recognizer?.stopListening()
+            recognizer?.cancel()
+        }
+        runCatching { externalSynthesizer?.stop() }
+        runCatching { tts?.stop() }
     }
 
     fun speak(text: String) {
@@ -199,13 +225,18 @@ class VoiceManager(
         if (ext != null) {
             isSpeaking = true
             mainHandler.removeCallbacks(restartRunnable)
-            mainHandler.post { runCatching { recognizer?.cancel() } }
+            mainHandler.post {
+                runCatching {
+                    recognizer?.stopListening()
+                    recognizer?.cancel()
+                }
+            }
             ext.speak(
                 text = clean,
                 onDone = {
                     isSpeaking = false
                     onSpeakingDone()
-                    scheduleRestartIfContinuous(400L)
+                    scheduleRestartIfContinuous(600L)
                 },
                 onError = { speakWithAndroidTts(clean) }
             )
@@ -219,13 +250,31 @@ class VoiceManager(
         if (!ttsReady || engine == null) {
             isSpeaking = false
             onSpeakingDone()
-            scheduleRestartIfContinuous(400L)
+            scheduleRestartIfContinuous(600L)
             return
         }
         isSpeaking = true
         mainHandler.removeCallbacks(restartRunnable)
-        mainHandler.post { runCatching { recognizer?.cancel() } }
-        engine.speak(clean, TextToSpeech.QUEUE_FLUSH, null, "lyra-${System.nanoTime()}")
+        mainHandler.post {
+            runCatching {
+                recognizer?.stopListening()
+                recognizer?.cancel()
+            }
+        }
+        // Start speaking immediately on the first sentence chunk (low latency)
+        val chunks = clean.split(Regex("(?<=[.!?।])\\s+")).map { it.trim() }.filter { it.isNotEmpty() }
+        if (chunks.isEmpty()) {
+            isSpeaking = false
+            onSpeakingDone()
+            scheduleRestartIfContinuous(600L)
+            return
+        }
+        val baseId = "lyra-${System.nanoTime()}"
+        chunks.forEachIndexed { idx, chunk ->
+            val mode = if (idx == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
+            val id = if (idx == chunks.lastIndex) "$baseId-final" else "$baseId-$idx"
+            engine.speak(chunk, mode, null, id)
+        }
     }
 
     fun release() {
