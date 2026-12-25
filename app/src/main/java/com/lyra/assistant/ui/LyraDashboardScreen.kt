@@ -53,6 +53,8 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import com.lyra.assistant.R
 import com.lyra.assistant.actions.LyraAccessibilityService
 import com.lyra.assistant.overlay.LyraOverlayService
@@ -422,6 +424,20 @@ private fun AvatarHero(state: LyraState) {
         playerHolder.value = null
         runCatching { surfaceHolder.value?.release() }
         surfaceHolder.value = null
+        currentResHolder.intValue = 0
+    }
+
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) {
+        runCatching {
+            val mp = playerHolder.value
+            if (mp != null && mp.isPlaying) mp.pause()
+        }
+    }
+    LifecycleEventEffect(Lifecycle.Event.ON_START) {
+        runCatching {
+            val mp = playerHolder.value
+            if (mp != null && !mp.isPlaying && videoReady) mp.start()
+        }
     }
 
     fun applyVideoScale(view: TextureView, videoW: Int, videoH: Int) {

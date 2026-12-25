@@ -3,6 +3,9 @@ package com.lyra.assistant.automation
 import android.app.SearchManager
 import android.content.Context
 import android.content.Intent
+import android.os.Build
+import android.provider.CalendarContract
+import android.provider.ContactsContract
 import android.provider.MediaStore
 import android.provider.Telephony
 import android.telephony.SmsManager
@@ -36,6 +39,13 @@ class LyraToolExecutor(
             "web_search" -> webSearch(args.optString("query"))
             "search_youtube", "play_youtube" -> playYouTube(args.optString("query"))
             "play_spotify" -> playSpotify(args.optString("query"))
+            "send_email" -> sendEmail(args.optString("to"), args.optString("subject"), args.optString("body"))
+            "create_meeting" -> createMeeting(
+                args.optString("title"),
+                args.optString("description"),
+                args.optString("location"),
+                args.optInt("start_minutes_from_now", 60)
+            )
             "open_video_editor" -> openVideoEditor(args.optString("editor_name"))
             "make_call" -> makeCall(args.optString("phoneOrName").ifBlank { args.optString("phone") })
             "send_sms" -> sendSms(
@@ -196,32 +206,99 @@ class LyraToolExecutor(
         }
     }
 
-    private fun makeCall(phone: String): String {
-        if (phone.isBlank()) return "error: phone number is missing"
+    private fun sendEmail(to: String, subject: String, body: String): String {
+        if (to.isBlank()) return "error: recipient email is missing"
         return try {
-            val intent = Intent(Intent.ACTION_CALL, Uri.parse("tel:$phone")).apply {
+            val intent = Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:${Uri.encode(to.trim())}")).apply {
+                if (subject.isNotBlank()) putExtra(Intent.EXTRA_SUBJECT, subject)
+                if (body.isNotBlank()) putExtra(Intent.EXTRA_TEXT, body)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             context.startActivity(intent)
-            "calling $phone"
+            "ok: opened email draft for $to"
+        } catch (e: Exception) {
+            "error opening email app: ${e.message}"
+        }
+    }
+
+    private fun createMeeting(title: String, description: String, location: String, startMinutesFromNow: Int): String {
+        if (title.isBlank()) return "error: meeting title is missing"
+        return try {
+            val startMs = System.currentTimeMillis() + startMinutesFromNow.coerceAtLeast(1) * 60_000L
+            val endMs = startMs + 30 * 60_000L
+            val intent = Intent(Intent.ACTION_INSERT, CalendarContract.Events.CONTENT_URI).apply {
+                putExtra(CalendarContract.Events.TITLE, title)
+                if (description.isNotBlank()) putExtra(CalendarContract.Events.DESCRIPTION, description)
+                if (location.isNotBlank()) putExtra(CalendarContract.Events.EVENT_LOCATION, location)
+                putExtra(CalendarContract.EXTRA_EVENT_BEGIN_TIME, startMs)
+                putExtra(CalendarContract.EXTRA_EVENT_END_TIME, endMs)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+            "ok: opened calendar to schedule '$title'"
+        } catch (e: Exception) {
+            "error opening calendar: ${e.message}"
+        }
+    }
+
+    private fun resolvePhoneNumber(phoneOrName: String): String? {
+        val trimmed = phoneOrName.trim()
+        if (trimmed.isEmpty()) return null
+        if (Regex("^[+0-9][0-9\\s\\-()]{2,}$").matches(trimmed)) {
+            return trimmed.replace(Regex("[\\s\\-()]"), "")
+        }
+        return try {
+            val cursor = context.contentResolver.query(
+                ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+                arrayOf(ContactsContract.CommonDataKinds.Phone.NUMBER),
+                "${ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME} LIKE ?",
+                arrayOf("%$trimmed%"),
+                null
+            ) ?: return null
+            cursor.use {
+                if (it.moveToFirst()) it.getString(0)?.replace(Regex("[\\s\\-()]"), "") else null
+            }
+        } catch (_: SecurityException) {
+            null
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun makeCall(phoneOrName: String): String {
+        if (phoneOrName.isBlank()) return "error: phone number or contact name is missing"
+        val number = resolvePhoneNumber(phoneOrName)
+            ?: return "error: could not find phone number for '$phoneOrName' (check Contacts permission)"
+        return try {
+            val intent = Intent(Intent.ACTION_CALL, Uri.parse("tel:$number")).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+            "calling $phoneOrName"
         } catch (e: SecurityException) {
-            val dialIntent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:$phone")).apply {
+            val dialIntent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:$number")).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             context.startActivity(dialIntent)
-            "opened dialer for $phone (grant Phone permission for direct calling)"
+            "opened dialer for $phoneOrName (grant Phone permission for direct calling)"
         } catch (e: Exception) {
             "error making call: ${e.message}"
         }
     }
 
-    private fun sendSms(phone: String, message: String): String {
-        if (phone.isBlank() || message.isBlank()) return "error: phone or message is missing"
+    private fun sendSms(phoneOrName: String, message: String): String {
+        if (phoneOrName.isBlank() || message.isBlank()) return "error: phone/contact or message is missing"
+        val number = resolvePhoneNumber(phoneOrName)
+            ?: return "error: could not find phone number for '$phoneOrName' (check Contacts permission)"
         return try {
-            @Suppress("DEPRECATION")
-            val smsManager = SmsManager.getDefault()
-            smsManager.sendTextMessage(phone, null, message, null, null)
-            "sms sent to $phone"
+            val smsManager = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                context.getSystemService(SmsManager::class.java)
+            } else {
+                @Suppress("DEPRECATION")
+                SmsManager.getDefault()
+            } ?: return "error: SMS service unavailable"
+            smsManager.sendTextMessage(number, null, message, null, null)
+            "sms sent to $phoneOrName"
         } catch (e: SecurityException) {
             "error: grant SMS permission to Lyra in Settings"
         } catch (e: Exception) {
@@ -245,7 +322,13 @@ class LyraToolExecutor(
                 while (it.moveToNext() && i < limit) {
                     val sender = it.getString(0) ?: "unknown"
                     val body = it.getString(1) ?: ""
-                    result.append("$sender: $body\n")
+                    val lowerBody = body.lowercase()
+                    val sensitive = lowerBody.contains("otp") || lowerBody.contains("one-time") ||
+                        lowerBody.contains("verification code") || lowerBody.contains("passcode") ||
+                        lowerBody.contains("password") || lowerBody.contains("cvv") ||
+                        Regex("\\bm?pin\\b").containsMatchIn(lowerBody)
+                    val safeBody = if (sensitive) "[redacted OTP/sensitive SMS]" else body
+                    result.append("$sender: $safeBody\n")
                     i++
                 }
             }

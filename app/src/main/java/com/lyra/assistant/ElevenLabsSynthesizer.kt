@@ -9,6 +9,7 @@ import com.lyra.assistant.ai.SpeechSynthesizer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -83,6 +84,7 @@ class ElevenLabsSynthesizer(private val context: Context) : SpeechSynthesizer {
                     }
                     withContext(Dispatchers.Main) {
                         if (tempFile.length() < 100L) {
+                            tempFile.delete()
                             onError()
                             return@withContext
                         }
@@ -130,9 +132,9 @@ class ElevenLabsSynthesizer(private val context: Context) : SpeechSynthesizer {
     }
 
     override fun release() {
-        try {
-            mediaPlayer?.release()
-        } catch (_: Exception) {}
+        scope.cancel()
+        runCatching { mediaPlayer?.stop() }
+        runCatching { mediaPlayer?.release() }
         mediaPlayer = null
     }
 }

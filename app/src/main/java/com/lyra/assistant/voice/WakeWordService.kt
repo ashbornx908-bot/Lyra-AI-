@@ -1,10 +1,13 @@
 package com.lyra.assistant.voice
 
+import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.Service
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
@@ -17,6 +20,7 @@ import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import com.lyra.assistant.R
 import java.util.Locale
 
@@ -34,9 +38,28 @@ class WakeWordService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        val hasMic = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!hasMic) {
+            stopSelf()
+            return
+        }
         isRunning = true
         createChannel()
-        startForeground(NOTIF_ID, buildNotification())
+        val started = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                startForeground(NOTIF_ID, buildNotification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
+            } else {
+                startForeground(NOTIF_ID, buildNotification())
+            }
+        }.isSuccess
+        if (!started) {
+            isRunning = false
+            stopSelf()
+            return
+        }
         shouldListen = true
         startListeningLoop()
     }
@@ -58,7 +81,12 @@ class WakeWordService : Service() {
                         override fun onBufferReceived(buffer: ByteArray?) {}
                         override fun onEndOfSpeech() {}
                         override fun onError(error: Int) {
-                            handler.postDelayed({ startListeningLoop() }, 600)
+                            if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
+                                shouldListen = false
+                                stopSelf()
+                                return
+                            }
+                            if (shouldListen) handler.postDelayed({ startListeningLoop() }, 600)
                         }
                         override fun onResults(results: Bundle?) {
                             val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
@@ -112,7 +140,9 @@ class WakeWordService : Service() {
     override fun onDestroy() {
         shouldListen = false
         isRunning = false
-        recognizer?.destroy()
+        handler.removeCallbacksAndMessages(null)
+        runCatching { recognizer?.destroy() }
+        recognizer = null
         super.onDestroy()
     }
 
