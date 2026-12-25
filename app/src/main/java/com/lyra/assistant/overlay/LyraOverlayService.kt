@@ -1,5 +1,6 @@
 package com.lyra.assistant.overlay
 
+import android.Manifest
 import android.animation.ValueAnimator
 import android.app.AlarmManager
 import android.app.Notification
@@ -9,6 +10,7 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.graphics.*
 import android.os.Build
@@ -99,9 +101,17 @@ class LyraOverlayService : Service() {
             LyraOverlayBus.state.collect { state ->
                 orbView?.setLyraState(state)
                 glowView?.setLyraState(state)
-                // Mute the mic while Lyra (TTS/ElevenLabs) is speaking so she doesn't hear herself.
-                if (state == LyraState.SPEAKING) {
+                // Mute the mic while Lyra is speaking or the in-app mic is active.
+                if (state == LyraState.SPEAKING || state == LyraState.THINKING || state == LyraState.AUTOMATING) {
                     runCatching { recognizer?.stopListening() }
+                }
+            }
+        }
+        scope.launch {
+            LyraOverlayBus.appMicActive.collect { inApp ->
+                if (inApp) {
+                    stopRecognizerSession()
+                    sessionChannel.trySend(SessionOutcome.Failed(SpeechRecognizer.ERROR_RECOGNIZER_BUSY))
                 }
             }
         }
@@ -237,13 +247,14 @@ class LyraOverlayService : Service() {
                             stopSelf()
                         }
                         !moved -> {
-                        if (activeListening) {
-                            stopContinuousListening()
-                            Toast.makeText(this, "Lyra Live Orb band ho gaya", Toast.LENGTH_SHORT).show()
-                        } else {
-                            startContinuousListening()
+                            if (activeListening) {
+                                stopContinuousListening()
+                                Toast.makeText(this, "Live Orb mic paused (tap to resume)", Toast.LENGTH_SHORT).show()
+                            } else {
+                                startContinuousListening()
+                                Toast.makeText(this, "Sun rahi hoon...", Toast.LENGTH_SHORT).show()
+                            }
                         }
-                    }
                     }
                     true
                 }
@@ -292,12 +303,17 @@ class LyraOverlayService : Service() {
             .build()
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            startForeground(
-                NOTIFICATION_ID,
-                notification,
+            val hasMic = ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.RECORD_AUDIO
+            ) == PackageManager.PERMISSION_GRANTED
+            val fgsType = if (hasMic) {
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE or
                     ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
-            )
+            } else {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+            }
+            startForeground(NOTIFICATION_ID, notification, fgsType)
         } else {
             startForeground(NOTIFICATION_ID, notification)
         }
@@ -305,28 +321,51 @@ class LyraOverlayService : Service() {
 
 
     private fun startContinuousListening() {
+        val hasMic = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!hasMic) {
+            activeListening = false
+            Toast.makeText(this, "Live Orb mic ke liye Microphone permission do", Toast.LENGTH_SHORT).show()
+            return
+        }
         activeListening = true
         listeningJob?.cancel()
         listeningJob = scope.launch {
             while (activeListening) {
-                // Pause mic while Lyra is speaking (TTS/ElevenLabs reply) to avoid self-triggering.
-                while (activeListening && LyraOverlayBus.state.value == LyraState.SPEAKING) {
+                // Pause mic while Lyra is speaking/thinking/automating or the in-app mic owns the recognizer.
+                while (activeListening && (
+                    LyraOverlayBus.appMicActive.value ||
+                        LyraOverlayBus.state.value == LyraState.SPEAKING ||
+                        LyraOverlayBus.state.value == LyraState.THINKING ||
+                        LyraOverlayBus.state.value == LyraState.AUTOMATING
+                    )
+                ) {
                     delay(300)
                 }
                 if (!activeListening) break
+                drainSessionChannel()
                 startRecognizerSession()
                 val outcome = sessionChannel.receive()
                 if (!activeListening) break
-                LyraOverlayBus.state.value = LyraState.IDLE
+                if (!LyraOverlayBus.appMicActive.value && LyraOverlayBus.state.value == LyraState.LISTENING) {
+                    LyraOverlayBus.state.value = LyraState.IDLE
+                }
                 when (outcome) {
-                    is SessionOutcome.Spoken -> delay(600) // let the reply finish before re-listening
+                    is SessionOutcome.Spoken -> delay(900)
                     is SessionOutcome.Failed -> {
                         when (outcome.code) {
+                            SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> {
+                                activeListening = false
+                                Toast.makeText(this@LyraOverlayService, "Mic permission enable karo", Toast.LENGTH_SHORT).show()
+                                break
+                            }
                             SpeechRecognizer.ERROR_SPEECH_TIMEOUT,
-                            SpeechRecognizer.ERROR_NO_MATCH -> delay(400) // silence timeout: quick restart
-                            SpeechRecognizer.ERROR_CLIENT,
-                            SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> delay(400) // transient error: quick restart
-                            else -> delay(800)
+                            SpeechRecognizer.ERROR_NO_MATCH -> delay(500)
+                            SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> delay(1200)
+                            SpeechRecognizer.ERROR_CLIENT -> delay(700)
+                            else -> delay(1000)
                         }
                     }
                 }
@@ -334,20 +373,31 @@ class LyraOverlayService : Service() {
         }
     }
 
+    private fun drainSessionChannel() {
+        while (sessionChannel.tryReceive().isSuccess) {
+            // discard stale outcomes from prior sessions
+        }
+    }
+
     private fun stopContinuousListening() {
         activeListening = false
         listeningJob?.cancel()
         listeningJob = null
-        // Unblock a receive() waiting on the previous session so the loop can exit.
         sessionChannel.trySend(SessionOutcome.Spoken)
         stopRecognizerSession()
-        LyraOverlayBus.state.value = LyraState.IDLE
+        if (!LyraOverlayBus.appMicActive.value) {
+            LyraOverlayBus.state.value = LyraState.IDLE
+        }
     }
 
     private fun startRecognizerSession() {
         stopRecognizerSession()
         if (!SpeechRecognizer.isRecognitionAvailable(this)) {
             sessionChannel.trySend(SessionOutcome.Failed(SpeechRecognizer.ERROR_CLIENT))
+            return
+        }
+        if (LyraOverlayBus.appMicActive.value) {
+            sessionChannel.trySend(SessionOutcome.Failed(SpeechRecognizer.ERROR_RECOGNIZER_BUSY))
             return
         }
         recognizer = SpeechRecognizer.createSpeechRecognizer(this).apply {
@@ -358,6 +408,7 @@ class LyraOverlayService : Service() {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-IN")
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1500L)
         }
         LyraOverlayBus.state.value = LyraState.LISTENING
         try {
@@ -380,6 +431,17 @@ class LyraOverlayService : Service() {
     private fun handleRecognizedResult(results: Bundle?) {
         val spoken = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.trim()
         if (spoken.isNullOrEmpty()) return
+        val lower = spoken.lowercase()
+        val isScreenRead = lower.contains("read screen") || lower.contains("screen padh") ||
+            lower.contains("kya dikh raha") || lower.contains("screen par kya") || lower.contains("screen pe kya")
+        if (isScreenRead) {
+            val launch = Intent(this@LyraOverlayService, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+                putExtra("extra_voice_text", spoken)
+            }
+            startActivity(launch)
+            return
+        }
         val actionResult = PhoneActions.tryExecute(this@LyraOverlayService, spoken)
         if (actionResult != null) {
             Toast.makeText(this@LyraOverlayService, actionResult, Toast.LENGTH_SHORT).show()

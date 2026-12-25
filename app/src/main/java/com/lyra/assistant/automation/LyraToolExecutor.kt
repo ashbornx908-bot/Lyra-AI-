@@ -1,7 +1,9 @@
 package com.lyra.assistant.automation
 
+import android.app.SearchManager
 import android.content.Context
 import android.content.Intent
+import android.provider.MediaStore
 import android.provider.Telephony
 import android.telephony.SmsManager
 import android.net.Uri
@@ -31,6 +33,10 @@ class LyraToolExecutor(
                 args.optString("prompt").ifBlank { args.optString("topic") }
             )
             "open_website" -> openWebsite(args.optString("url"))
+            "web_search" -> webSearch(args.optString("query"))
+            "search_youtube", "play_youtube" -> playYouTube(args.optString("query"))
+            "play_spotify" -> playSpotify(args.optString("query"))
+            "open_video_editor" -> openVideoEditor(args.optString("editor_name"))
             "make_call" -> makeCall(args.optString("phoneOrName").ifBlank { args.optString("phone") })
             "send_sms" -> sendSms(
                 args.optString("phoneOrName").ifBlank { args.optString("phone") },
@@ -72,14 +78,93 @@ class LyraToolExecutor(
     }
 
     private fun openApp(appName: String): String {
-        val key = appName.lowercase().trim()
-        val pkg = APP_PACKAGES.entries.firstOrNull { key.contains(it.key) }?.value
-            ?: return "error: '$appName' is not in Lyra's supported app list"
-        val intent = context.packageManager.getLaunchIntentForPackage(pkg)
-            ?: return "error: $appName is not installed"
-        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        context.startActivity(intent)
-        return "ok: opened $appName"
+        val q = appName.lowercase().trim()
+        if (q.isEmpty()) return "error: app name is missing"
+        val knownPkg = APP_PACKAGES.entries.firstOrNull { q.contains(it.key) }?.value
+        if (knownPkg != null) {
+            val intent = context.packageManager.getLaunchIntentForPackage(knownPkg)
+            if (intent != null) {
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                context.startActivity(intent)
+                return "ok: opened $appName"
+            }
+        }
+        val pm = context.packageManager
+        val mainIntent = Intent(Intent.ACTION_MAIN, null).apply { addCategory(Intent.CATEGORY_LAUNCHER) }
+        val apps = pm.queryIntentActivities(mainIntent, 0)
+        val match = apps.firstOrNull { it.loadLabel(pm).toString().equals(q, ignoreCase = true) }
+            ?: apps.firstOrNull { it.loadLabel(pm).toString().contains(q, ignoreCase = true) }
+            ?: apps.firstOrNull { it.activityInfo.packageName.contains(q, ignoreCase = true) }
+            ?: return "error: app '$appName' is not installed"
+        val launch = pm.getLaunchIntentForPackage(match.activityInfo.packageName)
+            ?: return "error: could not launch '$appName'"
+        launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        context.startActivity(launch)
+        return "ok: opened ${match.loadLabel(pm)}"
+    }
+
+    private fun webSearch(query: String): String {
+        if (query.isBlank()) return "error: search query is missing"
+        return try {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/search?q=" + Uri.encode(query)))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(intent)
+            "ok: searched Google for '$query'"
+        } catch (e: Exception) {
+            "error searching web: ${e.message}"
+        }
+    }
+
+    private fun playYouTube(query: String): String {
+        val q = query.trim().ifEmpty { "trending music" }
+        val playIntent = Intent(MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH).apply {
+            setPackage("com.google.android.youtube")
+            putExtra(MediaStore.EXTRA_MEDIA_FOCUS, "vnd.android.cursor.item/*")
+            putExtra(SearchManager.QUERY, q)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val searchIntent = Intent(Intent.ACTION_SEARCH).apply {
+            setPackage("com.google.android.youtube")
+            putExtra("query", q)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val webIntent = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com/results?search_query=" + Uri.encode(q)))
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        return when {
+            runCatching { context.startActivity(playIntent) }.isSuccess -> "ok: playing '$q' on YouTube"
+            runCatching { context.startActivity(searchIntent) }.isSuccess -> "ok: opened YouTube search for '$q'"
+            runCatching { context.startActivity(webIntent) }.isSuccess -> "ok: opened YouTube in browser for '$q'"
+            else -> "error: could not open YouTube"
+        }
+    }
+
+    private fun playSpotify(query: String): String {
+        val q = query.trim().ifEmpty { "top hits" }
+        val playIntent = Intent(MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH).apply {
+            setPackage("com.spotify.music")
+            putExtra(MediaStore.EXTRA_MEDIA_FOCUS, "vnd.android.cursor.item/*")
+            putExtra(SearchManager.QUERY, q)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val uriIntent = Intent(Intent.ACTION_VIEW, Uri.parse("spotify:search:" + Uri.encode(q)))
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val webIntent = Intent(Intent.ACTION_VIEW, Uri.parse("https://open.spotify.com/search/" + Uri.encode(q)))
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        return when {
+            runCatching { context.startActivity(playIntent) }.isSuccess -> "ok: playing '$q' on Spotify"
+            runCatching { context.startActivity(uriIntent) }.isSuccess -> "ok: opened Spotify search for '$q'"
+            runCatching { context.startActivity(webIntent) }.isSuccess -> "ok: opened Spotify in browser for '$q'"
+            else -> "error: could not open Spotify"
+        }
+    }
+
+    private fun openVideoEditor(editorName: String): String {
+        if (editorName.isNotBlank()) return openApp(editorName)
+        for (candidate in listOf("capcut", "vn", "inshot", "kinemaster", "youtube create", "alight motion")) {
+            val res = openApp(candidate)
+            if (res.startsWith("ok:")) return res
+        }
+        return "error: no supported video editor found"
     }
 
     private companion object {
@@ -89,6 +174,7 @@ class LyraToolExecutor(
             "whatsapp" to "com.whatsapp",
             "chatgpt" to "com.openai.chatgpt",
             "youtube" to "com.google.android.youtube",
+            "spotify" to "com.spotify.music",
             "chrome" to "com.android.chrome",
             "gmail" to "com.google.android.gm",
             "maps" to "com.google.android.apps.maps",

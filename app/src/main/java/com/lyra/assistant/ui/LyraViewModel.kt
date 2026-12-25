@@ -46,8 +46,12 @@ class LyraViewModel(application: Application) : AndroidViewModel(application) {
     private val voice = VoiceManager(
         context = application,
         externalSynthesizer = ElevenLabsSynthesizer(application),
-        onSpeechResult = { text -> handleUserText(text) },
+        onSpeechResult = { text ->
+            LyraOverlayBus.appMicActive.value = false
+            handleUserText(text)
+        },
         onFailure = { message ->
+            LyraOverlayBus.appMicActive.value = false
             _notice.value = message
             setState(LyraState.IDLE)
         },
@@ -55,7 +59,13 @@ class LyraViewModel(application: Application) : AndroidViewModel(application) {
     )
 
     fun startListening() {
+        if (_state.value == LyraState.LISTENING) {
+            LyraOverlayBus.appMicActive.value = false
+            setState(LyraState.IDLE)
+            return
+        }
         if (_state.value != LyraState.IDLE) return
+        LyraOverlayBus.appMicActive.value = true
         setState(LyraState.LISTENING)
         voice.startListening()
     }
@@ -138,6 +148,7 @@ class LyraViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     override fun onCleared() {
+        LyraOverlayBus.appMicActive.value = false
         voice.release()
         super.onCleared()
     }

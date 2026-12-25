@@ -33,6 +33,10 @@ class LyraAccessibilityService : AccessibilityService() {
 
         fun walk(node: AccessibilityNodeInfo?) {
             if (node == null || items.size >= maxItems) return
+            if (node.isPassword) {
+                items.add("[HIDDEN sensitive field]")
+                return
+            }
             val text = node.text?.toString()?.trim()
             val desc = node.contentDescription?.toString()?.trim()
             val label = when {
@@ -41,12 +45,16 @@ class LyraAccessibilityService : AccessibilityService() {
                 else -> null
             }
             if (label != null) {
+                val lower = label.lowercase()
+                val sensitive = lower.contains("password") || lower.contains("passcode") ||
+                    lower.contains("otp") || lower.contains("one-time") || lower.contains("cvv")
+                val safeLabel = if (sensitive) "[redacted sensitive text]" else label.take(60)
                 val tag = when {
                     node.isEditable -> "[INPUT]"
                     node.isClickable -> "[BTN]"
                     else -> "[TXT]"
                 }
-                val entry = "$tag ${label.take(60)}"
+                val entry = "$tag $safeLabel"
                 if (!items.contains(entry)) items.add(entry)
             }
             for (i in 0 until node.childCount) {

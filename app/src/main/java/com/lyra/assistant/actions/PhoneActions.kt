@@ -78,14 +78,26 @@ object PhoneActions {
             return openIntent(context, Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS), "Accessibility settings khol diya. Wahan Lyra enable kar do.")
         }
 
+        // --- Screen Reader (let Gemini summarize when Accessibility is ON) ---
+        if (lower.contains("read screen") || lower.contains("screen padh") ||
+            lower.contains("kya dikh raha") || lower.contains("screen par kya") || lower.contains("screen pe kya")
+        ) {
+            if (acc == null) {
+                ScreenAgent.ensureAccessibilityEnabled(context)
+                return "Screen read karne ke liye Accessibility settings khol diye — wahan Lyra enable karo, phir dobara bolo."
+            }
+            return null
+        }
+
         // --- Spotify / Music Auto-Play ---
-        if (lower.contains("spotify") && (lower.contains("play") || lower.contains("bajao") || lower.contains("chalao"))) {
-            val isRandom = lower.contains("random") || lower.contains("any song") || lower.contains("koi bhi")
+        if (lower.contains("spotify") || lower.contains("gaana bajao") || lower.contains("koi song") || lower.contains("music play")) {
+            val isRandom = lower.contains("random") || lower.contains("any song") || lower.contains("koi bhi") || lower.contains("gaana bajao")
             val query = if (isRandom) {
                 "top hits"
             } else {
-                text.replaceFirst(Regex("(?i).*?(play|bajao|chalao)\\s+"), "")
-                    .replace(Regex("(?i)\\s*(on|in|par)\\s+spotify.*"), "")
+                text.replaceFirst(Regex("(?i).*?(play|bajao|chalao|sunao)\\s+"), "")
+                    .replace(Regex("(?i)\\b(spotify|on|in|par|pe)\\b"), " ")
+                    .replace(Regex("\\s+"), " ")
                     .trim()
                     .ifEmpty { "top hits" }
             }
@@ -99,21 +111,51 @@ object PhoneActions {
                 context.startActivity(intent)
                 "Spotify par '$query' play kar rahi hoon!"
             } catch (e: Exception) {
-                // Fallback: just open Spotify search URI
                 val searchIntent = Intent(Intent.ACTION_VIEW, Uri.parse("spotify:search:" + Uri.encode(query)))
-                openIntent(context, searchIntent, "Spotify par '$query' khol diya.")
+                if (runCatching { context.startActivity(searchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }.isSuccess) {
+                    "Spotify par '$query' khol diya."
+                } else {
+                    openIntent(
+                        context,
+                        Intent(Intent.ACTION_VIEW, Uri.parse("https://open.spotify.com/search/" + Uri.encode(query))),
+                        "Spotify browser mein '$query' khol diya."
+                    )
+                }
             }
         }
 
-        // --- Search YouTube / Google ---
-        if (lower.startsWith("search youtube for ") || lower.startsWith("youtube par search ")) {
-            val query = text.replaceFirst(Regex("(?i)(search youtube for|youtube par search)\\s+"), "").trim()
+        // --- YouTube Play / Search ---
+        if (lower.contains("youtube") && (
+                lower.contains("play") || lower.contains("chalao") || lower.contains("bajao") ||
+                    lower.contains("search") || lower.contains("dikhao") || lower.contains("lagao")
+                )
+        ) {
+            val query = text.replaceFirst(Regex("(?i)(search youtube for|youtube par search|youtube pe search|youtube par|youtube pe|play)"), "")
+                .replace(Regex("(?i)\\b(on|in|par|pe)?\\s*youtube\\b"), " ")
+                .replace(Regex("(?i)\\b(play|chalao|bajao|search|dikhao|lagao|video)\\b"), " ")
+                .replace(Regex("\\s+"), " ")
+                .trim()
             if (query.isNotEmpty()) {
-                val i = Intent(Intent.ACTION_SEARCH).apply {
+                val playIntent = Intent(MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH).apply {
+                    setPackage("com.google.android.youtube")
+                    putExtra(MediaStore.EXTRA_MEDIA_FOCUS, "vnd.android.cursor.item/*")
+                    putExtra(SearchManager.QUERY, query)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                val searchIntent = Intent(Intent.ACTION_SEARCH).apply {
                     setPackage("com.google.android.youtube")
                     putExtra("query", query)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 }
-                return openIntent(context, i, "YouTube par '$query' search kar rahi hoon.")
+                return when {
+                    runCatching { context.startActivity(playIntent) }.isSuccess -> "YouTube par '$query' chala rahi hoon!"
+                    runCatching { context.startActivity(searchIntent) }.isSuccess -> "YouTube par '$query' search kar rahi hoon."
+                    else -> openIntent(
+                        context,
+                        Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com/results?search_query=" + Uri.encode(query))),
+                        "YouTube par '$query' khol diya."
+                    )
+                }
             }
         }
         if (lower.startsWith("search google for ") || lower.startsWith("google par search ") || lower.startsWith("search for ")) {

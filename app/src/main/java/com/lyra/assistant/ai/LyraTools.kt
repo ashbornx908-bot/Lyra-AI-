@@ -9,6 +9,8 @@ object LyraTools {
         .put(def("open_website", "Open any URL or website in the default browser.", JSONObject().put("url", prop("STRING", "URL or domain.")), listOf("url")))
         .put(def("web_search", "Search Google for any topic or query.", JSONObject().put("query", prop("STRING", "Search query.")), listOf("query")))
         .put(def("search_youtube", "Search and open YouTube for a video, song, or creator.", JSONObject().put("query", prop("STRING", "YouTube search query.")), listOf("query")))
+        .put(def("play_youtube", "Play a YouTube video or song matching the query.", JSONObject().put("query", prop("STRING", "Video or song title to play on YouTube.")), listOf("query")))
+        .put(def("play_spotify", "Play a song, artist, or playlist on Spotify.", JSONObject().put("query", prop("STRING", "Song, artist, or playlist name to play on Spotify.")), listOf("query")))
         .put(def("send_email", "Open Gmail/email composer with recipient, subject, and body.", JSONObject().put("to", prop("STRING", "Recipient email address.")).put("subject", prop("STRING", "Email subject.")).put("body", prop("STRING", "Email body text.")), listOf("to")))
         .put(def("create_meeting", "Create a Calendar/Meet meeting event.", JSONObject().put("title", prop("STRING", "Meeting title.")).put("description", prop("STRING", "Optional agenda or link.")).put("location", prop("STRING", "Optional place or Meet link.")).put("start_minutes_from_now", prop("INTEGER", "Minutes from now to start (default 60).")), listOf("title")))
         .put(def("make_call", "Place a phone call by contact name or phone number.", JSONObject().put("phoneOrName", prop("STRING", "Contact name or phone number.")), listOf("phoneOrName")))
