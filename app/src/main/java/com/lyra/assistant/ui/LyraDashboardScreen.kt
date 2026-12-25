@@ -188,67 +188,68 @@ fun LyraDashboardScreen(
     }
 
     Box(
-        modifier = Modifier.fillMaxSize().background(Color.Black).drawBehind { drawGrid() }
+        modifier = Modifier.fillMaxSize().background(Color(0xFF080A12))
     ) {
+        // Full-screen muted full-body avatar layer behind the UI (fit-center / no zoom)
+        AvatarHero(state = state)
+
     Column(
         modifier = Modifier.fillMaxSize().imePadding()
     ) {
         TopBar(onMenuClick = { showSettings = true }, onBellClick = onBellClick)
 
-        Column(
-            modifier = Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = greetingFor(now.get(Calendar.HOUR_OF_DAY)),
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = LyraText
+                )
+                Text(
+                    text = state.label(),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = if (state == LyraState.IDLE) LyraMuted else LyraCyan
+                )
+            }
+            Surface(
+                onClick = onOrbToggleClick,
+                shape = RoundedCornerShape(50),
+                color = Color(0xCC0D111A),
+                border = BorderStroke(1.2.dp, Brush.horizontalGradient(listOf(LyraCyan, LyraPurple)))
             ) {
-                Column(modifier = Modifier.weight(1f)) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = if (overlayRunning) Icons.Filled.StopCircle else Icons.Filled.AutoAwesome,
+                        contentDescription = null,
+                        tint = if (overlayRunning) Color(0xFFFF4FD8) else LyraCyan,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(Modifier.width(5.dp))
                     Text(
-                        text = greetingFor(now.get(Calendar.HOUR_OF_DAY)),
-                        style = MaterialTheme.typography.headlineSmall,
-                        fontWeight = FontWeight.Bold,
+                        text = if (overlayRunning) "Stop Orb" else "Live Orb",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
                         color = LyraText
                     )
-                    Text(
-                        text = state.label(),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = if (state == LyraState.IDLE) LyraMuted else LyraCyan
-                    )
-                }
-                Surface(
-                    onClick = onOrbToggleClick,
-                    shape = RoundedCornerShape(50),
-                    color = Color.Transparent,
-                    border = BorderStroke(1.2.dp, Brush.horizontalGradient(listOf(LyraCyan, LyraPurple)))
-                ) {
-                    Row(
-                        modifier = Modifier.background(
-                            Brush.horizontalGradient(
-                                if (overlayRunning) listOf(Color(0x55FF4FD8), Color(0x557C4DFF))
-                                else listOf(Color(0x3300E5FF), Color(0x337C4DFF))
-                            )
-                        ).padding(horizontal = 12.dp, vertical = 7.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            imageVector = if (overlayRunning) Icons.Filled.StopCircle else Icons.Filled.AutoAwesome,
-                            contentDescription = null,
-                            tint = if (overlayRunning) Color(0xFFFF4FD8) else LyraCyan,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(Modifier.width(5.dp))
-                        Text(
-                            text = if (overlayRunning) "Stop Orb" else "Live Orb",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = LyraText
-                        )
-                    }
                 }
             }
-            AvatarHero(state = state)
+        }
+
+        // Open space so Lyra's full body (head to shoes) stays clearly visible
+        Spacer(modifier = Modifier.weight(1f))
+
+        Column(
+            modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
             if (overlayRunning) {
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
@@ -294,15 +295,14 @@ fun LyraDashboardScreen(
                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                 )
             }
-            Spacer(Modifier.height(10.dp))
 
-            if (lastReply.isNotBlank()) { ReplyCard(lastReply); Spacer(Modifier.height(12.dp)) }
-            if (lastImage != null) { ImageCard(lastImage); Spacer(Modifier.height(12.dp)) }
+            if (lastReply.isNotBlank()) { ReplyCard(lastReply); Spacer(Modifier.height(10.dp)) }
+            if (lastImage != null) { ImageCard(lastImage); Spacer(Modifier.height(10.dp)) }
             if (notice != null) {
                 Surface(
-                    modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp),
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
                     shape = RoundedCornerShape(12.dp),
-                    color = LyraSurface,
+                    color = Color(0xCC0D111A),
                     border = BorderStroke(1.dp, LyraCyan.copy(alpha = 0.6f))
                 ) {
                     Text(notice, style = MaterialTheme.typography.bodyMedium, color = LyraCyan, modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp))
@@ -310,9 +310,9 @@ fun LyraDashboardScreen(
             }
 
             QuickActionRow(onGaane = onGaaneClick, onPadhai = onPadhaiClick, onJournal = onJournalClick)
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(10.dp))
             InfoCardRow(now, onMausam = onMausamClick, onMood = onMoodClick)
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(6.dp))
         }
 
         ChatInputBar(value = input, onValueChange = { input = it }, onSend = {
@@ -523,9 +523,9 @@ private fun NeonEdgeGlowOverlay(state: LyraState) {
 
 @Composable
 private fun AvatarHero(state: LyraState) {
-    val isTalking = state == LyraState.SPEAKING || state == LyraState.AUTOMATING
-    val videoRes = if (isTalking) R.raw.lyra_talking else R.raw.lyra_idle
-    var videoReady by remember { mutableStateOf(false) }
+    val isExplaining = state == LyraState.SPEAKING || state == LyraState.THINKING || state == LyraState.AUTOMATING
+    val videoRes = if (isExplaining) R.raw.lyra_explaining else R.raw.lyra_idle
+    var hasRenderedFrame by remember { mutableStateOf(false) }
     val playerHolder = remember { mutableStateOf<MediaPlayer?>(null) }
     val surfaceHolder = remember { mutableStateOf<android.view.Surface?>(null) }
     val currentResHolder = remember { mutableIntStateOf(0) }
@@ -548,19 +548,20 @@ private fun AvatarHero(state: LyraState) {
     LifecycleEventEffect(Lifecycle.Event.ON_START) {
         runCatching {
             val mp = playerHolder.value
-            if (mp != null && !mp.isPlaying && videoReady) mp.start()
+            if (mp != null && !mp.isPlaying && hasRenderedFrame) mp.start()
         }
     }
 
-    fun applyVideoScale(view: TextureView, videoW: Int, videoH: Int) {
+    /** Fit-center / contain scaling so her entire body (head to shoes) stays visible with zero zoom/crop. */
+    fun applyFitCenterScale(view: TextureView, videoW: Int, videoH: Int) {
         val vw = view.width.toFloat()
         val vh = view.height.toFloat()
         if (vw <= 0f || vh <= 0f || videoW <= 0 || videoH <= 0) return
-        val scale = maxOf(vw / videoW.toFloat(), vh / videoH.toFloat())
+        val scale = minOf(vw / videoW.toFloat(), vh / videoH.toFloat())
         val scaledW = videoW * scale
         val scaledH = videoH * scale
         val dx = (vw - scaledW) / 2f
-        val dy = (vh - scaledH) * 0.12f
+        val dy = (vh - scaledH) * 0.20f
         val matrix = android.graphics.Matrix().apply {
             setScale(scaledW / vw, scaledH / vh)
             postTranslate(dx, dy)
@@ -568,15 +569,28 @@ private fun AvatarHero(state: LyraState) {
         view.setTransform(matrix)
     }
 
-    fun startVideo(view: TextureView, st: SurfaceTexture, resId: Int) {
+    fun startOrSwitchVideo(view: TextureView, st: SurfaceTexture, resId: Int) {
         val ctx = view.context
         if (currentResHolder.intValue == resId && playerHolder.value != null) return
         currentResHolder.intValue = resId
-        videoReady = false
-        releasePlayer()
+        val uri = Uri.parse("android.resource://${ctx.packageName}/$resId")
+        val existingMp = playerHolder.value
+        if (existingMp != null && surfaceHolder.value != null) {
+            // Reuse the single MediaPlayer + Surface on 4 GB RAM devices for fast low-flicker switching
+            runCatching {
+                existingMp.reset()
+                existingMp.setDataSource(ctx, uri)
+                existingMp.setSurface(surfaceHolder.value)
+                existingMp.isLooping = true
+                existingMp.setVolume(0f, 0f)
+                existingMp.prepareAsync()
+                return
+            }.onFailure {
+                releasePlayer()
+            }
+        }
         val surface = android.view.Surface(st)
         surfaceHolder.value = surface
-        val uri = Uri.parse("android.resource://${ctx.packageName}/$resId")
         val mp = MediaPlayer()
         playerHolder.value = mp
         runCatching {
@@ -584,24 +598,20 @@ private fun AvatarHero(state: LyraState) {
             mp.setSurface(surface)
             mp.isLooping = true
             mp.setVolume(0f, 0f)
-            mp.setOnVideoSizeChangedListener { _, w, h -> applyVideoScale(view, w, h) }
+            mp.setOnVideoSizeChangedListener { _, w, h -> applyFitCenterScale(view, w, h) }
             mp.setOnPreparedListener { prepared ->
-                applyVideoScale(view, prepared.videoWidth, prepared.videoHeight)
+                applyFitCenterScale(view, prepared.videoWidth, prepared.videoHeight)
                 prepared.start()
             }
             mp.setOnInfoListener { _, what, _ ->
                 if (what == MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START) {
-                    videoReady = true
+                    hasRenderedFrame = true
                 }
                 false
             }
-            mp.setOnErrorListener { _, _, _ ->
-                videoReady = false
-                true
-            }
+            mp.setOnErrorListener { _, _, _ -> true }
             mp.prepareAsync()
         }.onFailure {
-            videoReady = false
             releasePlayer()
         }
     }
@@ -611,29 +621,30 @@ private fun AvatarHero(state: LyraState) {
     }
 
     Box(
-        modifier = Modifier.fillMaxWidth().height(370.dp).clip(RoundedCornerShape(24.dp)),
+        modifier = Modifier.fillMaxSize().background(Color(0xFF080A12)),
         contentAlignment = Alignment.Center
     ) {
-        Image(
-            painter = painterResource(id = R.drawable.lyra_avatar),
-            contentDescription = "Lyra",
-            contentScale = ContentScale.Crop,
-            alignment = Alignment.TopCenter,
-            modifier = Modifier.fillMaxSize().alpha(if (videoReady) 0f else 1f)
-        )
+        // Fallback image only visible until the very first video frame renders (zero white flash)
+        if (!hasRenderedFrame) {
+            Image(
+                painter = painterResource(id = R.drawable.lyra_avatar),
+                contentDescription = "Lyra",
+                contentScale = ContentScale.Fit,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
         AndroidView(
-            modifier = Modifier.fillMaxSize().alpha(if (videoReady) 1f else 0f),
+            modifier = Modifier.fillMaxSize().alpha(if (hasRenderedFrame) 1f else 0f),
             factory = { ctx ->
                 TextureView(ctx).apply {
                     isOpaque = false
                     tag = videoRes
                     surfaceTextureListener = object : TextureView.SurfaceTextureListener {
                         override fun onSurfaceTextureAvailable(st: SurfaceTexture, w: Int, h: Int) {
-                            val target = (tag as? Int) ?: videoRes
-                            startVideo(this@apply, st, target)
+                            startOrSwitchVideo(this@apply, st, (tag as? Int) ?: videoRes)
                         }
                         override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, w: Int, h: Int) {
-                            playerHolder.value?.let { applyVideoScale(this@apply, it.videoWidth, it.videoHeight) }
+                            playerHolder.value?.let { applyFitCenterScale(this@apply, it.videoWidth, it.videoHeight) }
                         }
                         override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
                             releasePlayer()
@@ -647,28 +658,18 @@ private fun AvatarHero(state: LyraState) {
                 view.tag = videoRes
                 val st = view.surfaceTexture
                 if (st != null && currentResHolder.intValue != videoRes) {
-                    startVideo(view, st, videoRes)
+                    startOrSwitchVideo(view, st, videoRes)
                 }
             }
         )
-        // Soft edge vignette so the character blends into the dark grid background
+        // Subtle bottom dark fade for clean legibility behind the overlaid controls (no heavy blur)
         Box(
             modifier = Modifier.fillMaxSize().background(
                 Brush.verticalGradient(
-                    0.0f to Color.Black.copy(alpha = 0.45f),
+                    0.0f to Color(0x66080A12),
                     0.12f to Color.Transparent,
-                    0.78f to Color.Transparent,
-                    1.0f to Color.Black
-                )
-            )
-        )
-        Box(
-            modifier = Modifier.fillMaxSize().background(
-                Brush.horizontalGradient(
-                    0.0f to Color.Black.copy(alpha = 0.7f),
-                    0.14f to Color.Transparent,
-                    0.86f to Color.Transparent,
-                    1.0f to Color.Black.copy(alpha = 0.7f)
+                    0.72f to Color.Transparent,
+                    1.0f to Color(0xDD080A12)
                 )
             )
         )
@@ -704,14 +705,14 @@ private fun ReplyCard(text: String) {
             }
         }
     }
-    Surface(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp), color = LyraSurface, border = BorderStroke(1.dp, LyraPurple.copy(alpha = 0.4f))) {
+    Surface(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp), color = Color(0xCC0D111A), border = BorderStroke(1.dp, LyraPurple.copy(alpha = 0.4f))) {
         Text(text = formatted, style = MaterialTheme.typography.bodyLarge, color = LyraText, modifier = Modifier.padding(14.dp))
     }
 }
 
 @Composable
 private fun PillButton(icon: ImageVector, label: String, tint: Color, onClick: () -> Unit = { }) {
-    Surface(onClick = onClick, shape = RoundedCornerShape(50), color = LyraSurface, border = BorderStroke(1.dp, LyraPurple.copy(alpha = 0.4f))) {
+    Surface(onClick = onClick, shape = RoundedCornerShape(50), color = Color(0xCC0D111A), border = BorderStroke(1.dp, LyraPurple.copy(alpha = 0.4f))) {
         Row(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
             Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(18.dp))
             Spacer(Modifier.width(6.dp))
@@ -741,7 +742,7 @@ private fun InfoCardRow(now: Calendar, onMausam: () -> Unit, onMood: () -> Unit)
 
 @Composable
 private fun InfoCard(title: String, icon: ImageVector, iconTint: Color, value: String, subtitle: String, modifier: Modifier = Modifier, onClick: () -> Unit = { }) {
-    Surface(modifier = modifier, onClick = onClick, shape = RoundedCornerShape(18.dp), color = LyraSurface, border = BorderStroke(1.dp, LyraSurfaceVariant)) {
+    Surface(modifier = modifier, onClick = onClick, shape = RoundedCornerShape(18.dp), color = Color(0xCC0D111A), border = BorderStroke(1.dp, LyraSurfaceVariant)) {
         Column(modifier = Modifier.padding(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(icon, contentDescription = null, tint = iconTint, modifier = Modifier.size(18.dp))
@@ -759,7 +760,7 @@ private fun InfoCard(title: String, icon: ImageVector, iconTint: Color, value: S
 private fun ChatInputBar(value: String, onValueChange: (String) -> Unit, onSend: () -> Unit, focusRequester: FocusRequester = FocusRequester()) {
     Surface(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-        shape = RoundedCornerShape(50), color = LyraSurface, border = BorderStroke(1.dp, LyraPurple.copy(alpha = 0.3f))
+        shape = RoundedCornerShape(50), color = Color(0xCC0D111A), border = BorderStroke(1.dp, LyraPurple.copy(alpha = 0.3f))
     ) {
         Row(modifier = Modifier.padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = { }) { Icon(Icons.Filled.AttachFile, contentDescription = "Attach", tint = LyraMuted) }
@@ -780,7 +781,7 @@ private fun ChatInputBar(value: String, onValueChange: (String) -> Unit, onSend:
 
 @Composable
 private fun BottomNavBar(state: LyraState, onMicClick: () -> Unit, onScan: () -> Unit, onYaadein: () -> Unit, onChat: () -> Unit) {
-    Surface(modifier = Modifier.fillMaxWidth(), color = LyraSurface, border = BorderStroke(1.dp, LyraSurfaceVariant)) {
+    Surface(modifier = Modifier.fillMaxWidth(), color = Color(0xCC0D111A), border = BorderStroke(1.dp, LyraSurfaceVariant)) {
         Row(
             modifier = Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 8.dp, vertical = 8.dp),
             horizontalArrangement = Arrangement.SpaceAround, verticalAlignment = Alignment.CenterVertically
@@ -886,7 +887,7 @@ private fun ImageCard(uriString: String) {
             runCatching { context.contentResolver.openInputStream(Uri.parse(uriString))?.use { BitmapFactory.decodeStream(it) }?.asImageBitmap() }.getOrNull()
         }
     }
-    Surface(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp), color = LyraSurface, border = BorderStroke(1.dp, LyraPurple.copy(alpha = 0.4f))) {
+    Surface(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp), color = Color(0xCC0D111A), border = BorderStroke(1.dp, LyraPurple.copy(alpha = 0.4f))) {
         Column(modifier = Modifier.padding(12.dp)) {
             Text("Lyra ki banayi image", style = MaterialTheme.typography.labelLarge, color = LyraText)
             Spacer(Modifier.height(8.dp))
