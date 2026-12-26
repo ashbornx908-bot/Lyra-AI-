@@ -1,34 +1,110 @@
 package com.lyra.assistant.ui
 
-import com.lyra.assistant.actions.CommandRouter
-import com.lyra.assistant.actions.PhoneActions
-import com.lyra.assistant.actions.ScreenAgent
-
-import com.lyra.assistant.ElevenLabsSynthesizer
-
 import android.app.Application
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.lyra.assistant.ElevenLabsSynthesizer
+import com.lyra.assistant.actions.CommandRouter
+import com.lyra.assistant.actions.ScreenAgent
+import com.lyra.assistant.ai.AajTask
 import com.lyra.assistant.ai.ApiKeyStore
+import com.lyra.assistant.ai.EmotionParser
 import com.lyra.assistant.ai.GeminiClient
+import com.lyra.assistant.ai.GeminiReply
+import com.lyra.assistant.ai.JournalEntry
 import com.lyra.assistant.ai.LyraBrain
+import com.lyra.assistant.ai.LyraEmotion
+import com.lyra.assistant.ai.LyraLocalStore
+import com.lyra.assistant.ai.LyraPersonality
+import com.lyra.assistant.ai.LyraWeatherClient
+import com.lyra.assistant.ai.MemoryItem
+import com.lyra.assistant.ai.MoodState
 import com.lyra.assistant.ai.VoiceManager
+import com.lyra.assistant.ai.WeatherInfo
 import com.lyra.assistant.automation.LastImageStore
 import com.lyra.assistant.automation.LyraToolExecutor
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+
+data class QuizQuestion(
+    val question: String,
+    val answer: String,
+    val options: List<String> = emptyList()
+)
 
 class LyraViewModel(application: Application) : AndroidViewModel(application) {
 
     private val appContext: Application = application
     private val keyStore = ApiKeyStore(application)
+    private val localStore = LyraLocalStore(application)
     private val toolExecutor = LyraToolExecutor(application) { keyStore.getKey() }
 
     private val _state = MutableStateFlow(LyraState.IDLE)
     val state: StateFlow<LyraState> = _state.asStateFlow()
 
+    private val _emotion = MutableStateFlow(LyraEmotion.NEUTRAL)
+    val emotion: StateFlow<LyraEmotion> = _emotion.asStateFlow()
+
+    private val _mood = MutableStateFlow(localStore.getMood())
+    val mood: StateFlow<MoodState> = _mood.asStateFlow()
+
+    private val _personality = MutableStateFlow(localStore.getPersonality())
+    val personality: StateFlow<LyraPersonality> = _personality.asStateFlow()
+
+    private val _weather = MutableStateFlow<WeatherInfo?>(localStore.getCachedWeather())
+    val weather: StateFlow<WeatherInfo?> = _weather.asStateFlow()
+
+    private val _memories = MutableStateFlow(localStore.loadMemories())
+    val memories: StateFlow<List<MemoryItem>> = _memories.asStateFlow()
+
+    private val _journalEntries = MutableStateFlow(localStore.loadJournalEntries())
+    val journalEntries: StateFlow<List<JournalEntry>> = _journalEntries.asStateFlow()
+
+    private val _aajTasks = MutableStateFlow(localStore.loadAajTasks())
+    val aajTasks: StateFlow<List<AajTask>> = _aajTasks.asStateFlow()
+
+    private val _studyTarget = MutableStateFlow(localStore.getStudyTarget())
+    val studyTarget: StateFlow<String> = _studyTarget.asStateFlow()
+
+    private val _pendingReminders = MutableStateFlow(localStore.getPendingReminders())
+    val pendingReminders: StateFlow<String> = _pendingReminders.asStateFlow()
+
+    private val _scanNotes = MutableStateFlow<String?>(null)
+    val scanNotes: StateFlow<String?> = _scanNotes.asStateFlow()
+
+    private val _scanLoading = MutableStateFlow(false)
+    val scanLoading: StateFlow<Boolean> = _scanLoading.asStateFlow()
+
+    private val _quizQuestions = MutableStateFlow<List<QuizQuestion>>(emptyList())
+    val quizQuestions: StateFlow<List<QuizQuestion>> = _quizQuestions.asStateFlow()
+
+    private val _quizIndex = MutableStateFlow(0)
+    val quizIndex: StateFlow<Int> = _quizIndex.asStateFlow()
+
+    private val _quizScore = MutableStateFlow(0)
+    val quizScore: StateFlow<Int> = _quizScore.asStateFlow()
+
+    private val _quizActive = MutableStateFlow(false)
+    val quizActive: StateFlow<Boolean> = _quizActive.asStateFlow()
+
+    private val _quizLoading = MutableStateFlow(false)
+    val quizLoading: StateFlow<Boolean> = _quizLoading.asStateFlow()
+
+    private val _quizFeedback = MutableStateFlow<String?>(null)
+    val quizFeedback: StateFlow<String?> = _quizFeedback.asStateFlow()
+
+    private val _journalSummarizing = MutableStateFlow(false)
+    val journalSummarizing: StateFlow<Boolean> = _journalSummarizing.asStateFlow()
 
     private val _lastImage = MutableStateFlow(LastImageStore.get(application))
     val lastImage: StateFlow<String?> = _lastImage.asStateFlow()
@@ -56,8 +132,15 @@ class LyraViewModel(application: Application) : AndroidViewModel(application) {
             _notice.value = message
             setState(LyraState.IDLE)
         },
-        onSpeakingDone = { setState(LyraState.IDLE) }
+        onSpeakingDone = { setState(LyraState.IDLE) },
+        moodProvider = { _mood.value }
     )
+
+    init {
+        LyraOverlayBus.mood.value = _mood.value
+        LyraOverlayBus.personality.value = _personality.value
+        refreshWeather()
+    }
 
     fun startListening() {
         if (voice.isContinuousMode || _state.value == LyraState.LISTENING) {
@@ -67,12 +150,37 @@ class LyraViewModel(application: Application) : AndroidViewModel(application) {
             setState(LyraState.IDLE)
             return
         }
+        if (_state.value == LyraState.SPEAKING) {
+            interruptSpeaking()
+            return
+        }
         if (_state.value != LyraState.IDLE) return
         voice.isContinuousMode = true
         LyraOverlayBus.continuousMode.value = true
         LyraOverlayBus.appMicActive.value = true
         setState(LyraState.LISTENING)
         voice.startListening()
+    }
+
+    /** Tap-to-Interrupt: stops TTS/audio immediately and returns avatar cleanly to idle. */
+    fun interruptSpeaking() {
+        if (_state.value == LyraState.SPEAKING) {
+            voice.stopSpeaking()
+            setState(LyraState.IDLE)
+        }
+    }
+
+    fun speakAlert(text: String, alertEmotion: LyraEmotion = LyraEmotion.HAPPY) {
+        val parsed = EmotionParser.parse(text)
+        val effEmotion = if (parsed.emotion != LyraEmotion.NEUTRAL) parsed.emotion else alertEmotion
+        setEmotion(effEmotion)
+        _lastReply.value = parsed.cleanText
+        if (LyraOverlayBus.stealthMode.value) {
+            setState(LyraState.IDLE)
+            return
+        }
+        setState(LyraState.SPEAKING)
+        voice.speak(parsed.cleanText, effEmotion)
     }
 
     fun sendText(text: String) {
@@ -99,13 +207,319 @@ class LyraViewModel(application: Application) : AndroidViewModel(application) {
         _notice.value = null
     }
 
+    // --- Weather (Open-Meteo Umrangso, Assam) ---
+    fun refreshWeather() {
+        viewModelScope.launch {
+            val info = LyraWeatherClient.fetchUmrangsoWeather()
+            if (info != null) {
+                localStore.saveCachedWeather(info)
+                _weather.value = info
+            }
+        }
+    }
+
+    // --- Mood Tracker ---
+    fun cycleMood() {
+        val next = _mood.value.next()
+        _mood.value = next
+        LyraOverlayBus.mood.value = next
+        localStore.setMood(next)
+        val moodEmotion = when (next) {
+            MoodState.BADHIYA -> LyraEmotion.HAPPY
+            MoodState.THAKA_HUA -> LyraEmotion.CARING
+            MoodState.FOCUSED -> LyraEmotion.SERIOUS
+            MoodState.CHILL -> LyraEmotion.PLAYFUL
+        }
+        setEmotion(moodEmotion)
+        _notice.value = "Mood set: ${next.emoji} ${next.label}"
+    }
+
+    // --- Personality Switcher ---
+    fun setPersonality(p: LyraPersonality) {
+        _personality.value = p
+        LyraOverlayBus.personality.value = p
+        localStore.setPersonality(p)
+        _notice.value = "Tone switched: ${p.displayName}"
+    }
+
+    // --- Aaj (Daily Summary) ---
+    fun updateStudyTarget(target: String) {
+        _studyTarget.value = target
+        localStore.setStudyTarget(target)
+    }
+
+    fun updatePendingReminders(reminders: String) {
+        _pendingReminders.value = reminders
+        localStore.setPendingReminders(reminders)
+    }
+
+    fun toggleAajTask(id: String) {
+        val updated = _aajTasks.value.map { if (it.id == id) it.copy(done = !it.done) else it }
+        _aajTasks.value = updated
+        localStore.saveAajTasks(updated)
+    }
+
+    fun addAajTask(text: String) {
+        val clean = text.trim()
+        if (clean.isEmpty()) return
+        val updated = _aajTasks.value + AajTask(text = clean, done = false)
+        _aajTasks.value = updated
+        localStore.saveAajTasks(updated)
+    }
+
+    fun deleteAajTask(id: String) {
+        val updated = _aajTasks.value.filterNot { it.id == id }
+        _aajTasks.value = updated
+        localStore.saveAajTasks(updated)
+    }
+
+    // --- Yaadein (Smart Memory Manager) ---
+    fun addMemory(text: String) {
+        _memories.value = localStore.addMemory(text)
+    }
+
+    fun updateMemory(id: String, newText: String) {
+        _memories.value = localStore.updateMemory(id, newText)
+    }
+
+    fun deleteMemory(id: String) {
+        _memories.value = localStore.deleteMemory(id)
+    }
+
+    // --- 1-Minute Voice Journal ---
+    fun addJournalEntry(summary: String, rawText: String = "") {
+        _journalEntries.value = localStore.addJournalEntry(summary, rawText)
+    }
+
+    fun deleteJournalEntry(id: String) {
+        _journalEntries.value = localStore.deleteJournalEntry(id)
+    }
+
+    fun summarizeAndSaveJournal(rawSpeech: String) {
+        val clean = rawSpeech.trim()
+        if (clean.isEmpty()) return
+        val key = keyStore.getKey()
+        if (key == null) {
+            addJournalEntry(clean, clean)
+            _notice.value = "Offline: Journal direct save ho gaya."
+            return
+        }
+        _journalSummarizing.value = true
+        viewModelScope.launch {
+            try {
+                val prompt = "Summarize this Hinglish voice journal into 2 to 3 crisp bullet points starting with '• ':\n\n$clean"
+                val contents = listOf(
+                    JSONObject().put("role", "user").put("parts", JSONArray().put(JSONObject().put("text", prompt)))
+                )
+                val reply = GeminiClient(key).generate(
+                    systemPrompt = "You are a concise Hinglish journal summarizer. Output only 2-3 bullet points.",
+                    contents = contents,
+                    withTools = false
+                )
+                val summary = if (reply is GeminiReply.Text) reply.text.trim() else clean
+                addJournalEntry(summary, clean)
+                speakAlert("Journal save kar diya!", LyraEmotion.CARING)
+            } catch (_: Exception) {
+                addJournalEntry(clean, clean)
+                _notice.value = LyraLocalStore.randomOfflineReply()
+            } finally {
+                _journalSummarizing.value = false
+            }
+        }
+    }
+
+    // --- Scan to Bullet Notes ---
+    fun clearScanNotes() {
+        _scanNotes.value = null
+    }
+
+    fun scanImageToBulletNotes(uri: Uri) {
+        val key = keyStore.getKey()
+        if (key == null) {
+            _notice.value = "Pehle Gemini API key daalo"
+            return
+        }
+        _scanLoading.value = true
+        _scanNotes.value = null
+        setState(LyraState.THINKING)
+        setEmotion(LyraEmotion.THINKING)
+        viewModelScope.launch {
+            try {
+                val jpegBytes = withContext(Dispatchers.IO) { decodeAndCompressImage(uri) }
+                    ?: throw IllegalStateException("Image read nahi ho paayi")
+                val notes = GeminiClient(key).generateWithImage(
+                    systemPrompt = "You are an expert Indian study tutor. Convert textbook photos into crisp, easy Hinglish/English study notes.",
+                    promptText = """Read all text from this textbook/notes photo and format it into:
+1. Short Structured Outline (bullet points)
+2. Key Dates / Formulas / Terms (if any)
+3. 1-2 Simple Mnemonic Tricks to remember easily.
+Keep it super clean and easy to revise on mobile.""",
+                    jpegBytes = jpegBytes
+                )
+                _scanNotes.value = notes
+                speakAlert("Notes ready hain! Screen par outline aur mnemonic check kar lo.", LyraEmotion.HAPPY)
+            } catch (e: Exception) {
+                val fallback = LyraLocalStore.randomOfflineReply()
+                _notice.value = fallback
+                setState(LyraState.IDLE)
+            } finally {
+                _scanLoading.value = false
+            }
+        }
+    }
+
+    private fun decodeAndCompressImage(uri: Uri): ByteArray? {
+        val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        appContext.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, boundsOpts) }
+        val maxDim = 1024
+        var sample = 1
+        while (boundsOpts.outWidth / sample > maxDim || boundsOpts.outHeight / sample > maxDim) {
+            sample *= 2
+        }
+        val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sample }
+        val bmp = appContext.contentResolver.openInputStream(uri)?.use {
+            BitmapFactory.decodeStream(it, null, decodeOpts)
+        } ?: return null
+        val out = ByteArrayOutputStream()
+        bmp.compress(Bitmap.CompressFormat.JPEG, 78, out)
+        bmp.recycle()
+        return out.toByteArray()
+    }
+
+    // --- Quick Revision Quiz (5 rapid-fire questions) ---
+    fun startQuickQuiz(topic: String = "General Science & GK") {
+        val key = keyStore.getKey()
+        if (key == null) {
+            _notice.value = "Pehle Gemini API key daalo"
+            return
+        }
+        _quizLoading.value = true
+        _quizFeedback.value = null
+        _quizScore.value = 0
+        _quizIndex.value = 0
+        _quizActive.value = true
+        viewModelScope.launch {
+            try {
+                val prompt = """Generate exactly 5 short rapid-fire quiz questions for revision on "$topic".
+Reply ONLY as a JSON array with objects: [{"q":"short question","options":["A","B","C","D"],"a":"correct option text"}]."""
+                val contents = listOf(
+                    JSONObject().put("role", "user").put("parts", JSONArray().put(JSONObject().put("text", prompt)))
+                )
+                val reply = GeminiClient(key).generate(
+                    systemPrompt = "Output valid JSON array only. No markdown fences.",
+                    contents = contents,
+                    withTools = false
+                )
+                val raw = if (reply is GeminiReply.Text) reply.text else "[]"
+                val questions = parseQuizJson(raw)
+                if (questions.isEmpty()) throw IllegalStateException("Quiz empty")
+                _quizQuestions.value = questions
+                speakAlert("Quiz shuru! Pehla sawaal: ${questions.first().question}", LyraEmotion.PLAYFUL)
+            } catch (_: Exception) {
+                val fallbackQuestions = defaultFallbackQuiz()
+                _quizQuestions.value = fallbackQuestions
+                speakAlert("Offline quiz ready! Pehla sawaal: ${fallbackQuestions.first().question}", LyraEmotion.PLAYFUL)
+            } finally {
+                _quizLoading.value = false
+            }
+        }
+    }
+
+    fun answerQuiz(selectedOption: String) {
+        val questions = _quizQuestions.value
+        val idx = _quizIndex.value
+        if (idx >= questions.size) return
+        val current = questions[idx]
+        val isCorrect = selectedOption.trim().equals(current.answer.trim(), ignoreCase = true)
+        if (isCorrect) {
+            _quizScore.value += 1
+            _quizFeedback.value = "Sahi jawab! (${current.answer})"
+        } else {
+            _quizFeedback.value = "Oops! Sahi jawab: ${current.answer}"
+        }
+        val nextIdx = idx + 1
+        if (nextIdx >= questions.size) {
+            _quizIndex.value = nextIdx
+            val score = _quizScore.value
+            val msg = "Quiz khatam! Tumhara score $score out of ${questions.size} hai!"
+            speakAlert(msg, if (score >= 4) LyraEmotion.HAPPY else LyraEmotion.CARING)
+        } else {
+            _quizIndex.value = nextIdx
+            speakAlert(
+                if (isCorrect) "Shabash! Agla sawaal: ${questions[nextIdx].question}"
+                else "Koi baat nahi, sahi jawab ${current.answer}. Agla: ${questions[nextIdx].question}",
+                if (isCorrect) LyraEmotion.HAPPY else LyraEmotion.THINKING
+            )
+        }
+    }
+
+    fun closeQuiz() {
+        _quizActive.value = false
+        _quizFeedback.value = null
+    }
+
+    private fun parseQuizJson(raw: String): List<QuizQuestion> {
+        val start = raw.indexOf('[')
+        val end = raw.lastIndexOf(']')
+        if (start < 0 || end <= start) return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw.substring(start, end + 1))
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val q = o.optString("q").trim()
+                    val a = o.optString("a").trim()
+                    val optsArr = o.optJSONArray("options")
+                    val opts = buildList {
+                        if (optsArr != null) {
+                            for (j in 0 until optsArr.length()) {
+                                val v = optsArr.optString(j).trim()
+                                if (v.isNotEmpty()) add(v)
+                            }
+                        }
+                    }
+                    if (q.isNotEmpty() && a.isNotEmpty()) add(QuizQuestion(q, a, opts))
+                }
+            }.take(5)
+        }.getOrDefault(emptyList())
+    }
+
+    private fun defaultFallbackQuiz(): List<QuizQuestion> = listOf(
+        QuizQuestion("Bharat ki rajdhani kya hai?", "New Delhi", listOf("Mumbai", "New Delhi", "Kolkata", "Chennai")),
+        QuizQuestion("Paani ka chemical formula?", "H2O", listOf("CO2", "H2O", "O2", "NaCl")),
+        QuizQuestion("Assam ki rajdhani?", "Dispur", listOf("Guwahati", "Dispur", "Shillong", "Silchar")),
+        QuizQuestion("Suraj ke sabse kareeb grah?", "Mercury", listOf("Venus", "Earth", "Mercury", "Mars")),
+        QuizQuestion("Photosynthesis mein kaunsi gas release hoti hai?", "Oxygen", listOf("Carbon Dioxide", "Oxygen", "Nitrogen", "Hydrogen"))
+    )
+
     private fun setState(newState: LyraState) {
         _state.value = newState
         LyraOverlayBus.state.value = newState
     }
 
+    private fun setEmotion(newEmotion: LyraEmotion) {
+        _emotion.value = newEmotion
+        LyraOverlayBus.emotion.value = newEmotion
+    }
+
     private fun makeBrain(key: String): LyraBrain =
-        LyraBrain(GeminiClient(key), toolExecutor) { running ->
+        LyraBrain(
+            client = GeminiClient(key),
+            tools = toolExecutor,
+            extraContextProvider = {
+                val p = _personality.value
+                val m = _mood.value
+                val mems = _memories.value.take(15)
+                buildString {
+                    appendLine("Active personality: ${p.displayName}. ${p.promptInstruction}")
+                    appendLine("User current mood: ${m.label} (${m.subtitle}). ${m.toneHint}")
+                    if (mems.isNotEmpty()) {
+                        appendLine("Saved user facts (Yaadein):")
+                        mems.forEach { appendLine("- ${it.text}") }
+                    }
+                }
+            }
+        ) { running ->
             setState(if (running) LyraState.AUTOMATING else LyraState.THINKING)
             if (!running) {
                 _lastImage.value = LastImageStore.get(appContext)
@@ -117,18 +531,30 @@ class LyraViewModel(application: Application) : AndroidViewModel(application) {
             setState(LyraState.IDLE)
             return
         }
+
+        // Smart Memory shortcut: "yaad rakhna ..." / "remember ..."
+        val memoryFact = LyraLocalStore.extractMemoryCommand(text)
+        if (memoryFact != null) {
+            addMemory(memoryFact)
+            speakAlert("Yaad rakh liya: $memoryFact", LyraEmotion.HAPPY)
+            return
+        }
+
         val actionReply = CommandRouter.route(appContext, text)
         if (actionReply != null) {
-            _lastReply.value = actionReply
-            if (actionReply.startsWith("Stopped all") || LyraOverlayBus.stealthMode.value) {
-                if (actionReply.startsWith("Stopped all")) voice.stopAll()
+            val parsed = EmotionParser.parse(actionReply)
+            _lastReply.value = parsed.cleanText
+            if (parsed.cleanText.startsWith("Stopped all") || LyraOverlayBus.stealthMode.value) {
+                if (parsed.cleanText.startsWith("Stopped all")) voice.stopAll()
                 setState(LyraState.IDLE)
                 return
             }
+            setEmotion(LyraEmotion.HAPPY)
             setState(LyraState.SPEAKING)
-            voice.speak(actionReply)
+            voice.speak(parsed.cleanText, LyraEmotion.HAPPY)
             return
         }
+
         val currentBrain = brain
         if (currentBrain == null) {
             _notice.value = "Pehle Gemini API key daalo"
@@ -136,27 +562,38 @@ class LyraViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         setState(LyraState.THINKING)
+        setEmotion(LyraEmotion.THINKING)
         viewModelScope.launch {
             try {
                 val lowerText = text.lowercase()
                 val isMultiStepTask = (lowerText.contains(" and ") || lowerText.contains(" aur ") || lowerText.contains(" phir ")) &&
                     (lowerText.contains("open ") || lowerText.contains("play ") || lowerText.contains("send ") || lowerText.contains("search ") || lowerText.contains("tap ") || lowerText.contains("click ") || lowerText.contains("scroll "))
-                val reply = if (isMultiStepTask) {
+                val rawReply = if (isMultiStepTask) {
                     ScreenAgent.runGoal(appContext, text) { prompt -> currentBrain.reply(prompt) }
                 } else {
                     currentBrain.reply(text)
                 }
-                _lastReply.value = reply
+                val parsed = EmotionParser.parse(rawReply)
+                setEmotion(parsed.emotion)
+                _lastReply.value = parsed.cleanText
                 _lastImage.value = LastImageStore.get(appContext)
                 if (LyraOverlayBus.stealthMode.value) {
                     setState(LyraState.IDLE)
                 } else {
                     setState(LyraState.SPEAKING)
-                    voice.speak(reply)
+                    voice.speak(parsed.cleanText, parsed.emotion)
                 }
             } catch (e: Exception) {
-                _notice.value = "Kuch gadbad ho gayi: ${e.message ?: "unknown error"}"
-                setState(LyraState.IDLE)
+                val fallback = LyraLocalStore.randomOfflineReply()
+                _notice.value = fallback
+                _lastReply.value = fallback
+                setEmotion(LyraEmotion.CARING)
+                if (LyraOverlayBus.stealthMode.value) {
+                    setState(LyraState.IDLE)
+                } else {
+                    setState(LyraState.SPEAKING)
+                    voice.speak(fallback, LyraEmotion.CARING)
+                }
             }
         }
     }

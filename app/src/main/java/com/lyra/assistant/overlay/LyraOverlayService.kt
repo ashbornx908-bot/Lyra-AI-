@@ -37,9 +37,12 @@ import androidx.core.content.ContextCompat
 import com.lyra.assistant.ElevenLabsSynthesizer
 import com.lyra.assistant.MainActivity
 import com.lyra.assistant.ai.ApiKeyStore
+import com.lyra.assistant.ai.EmotionParser
 import com.lyra.assistant.ai.GeminiClient
 import com.lyra.assistant.ai.GeminiLiveClient
 import com.lyra.assistant.ai.LyraBrain
+import com.lyra.assistant.ai.LyraEmotion
+import com.lyra.assistant.ai.LyraLocalStore
 import com.lyra.assistant.ai.VoiceManager
 import com.lyra.assistant.automation.LyraToolExecutor
 import com.lyra.assistant.ui.LyraOverlayBus
@@ -142,7 +145,8 @@ class LyraOverlayService : Service() {
                 if (!LyraOverlayBus.appMicActive.value) {
                     LyraOverlayBus.state.value = LyraState.IDLE
                 }
-            }
+            },
+            moodProvider = { LyraOverlayBus.mood.value }
         )
         LyraOverlayBus.running.value = true
         LyraOverlayBus.continuousMode.value = true
@@ -158,6 +162,12 @@ class LyraOverlayService : Service() {
                 if (state == LyraState.SPEAKING || state == LyraState.THINKING || state == LyraState.AUTOMATING) {
                     runCatching { recognizer?.stopListening() }
                 }
+            }
+        }
+        scope.launch {
+            LyraOverlayBus.emotion.collect { emotion ->
+                orbView?.setEmotion(emotion)
+                glowView?.setEmotion(emotion)
             }
         }
         scope.launch {
@@ -747,16 +757,36 @@ class LyraOverlayService : Service() {
         val tools = toolExecutor ?: return null
         if (overlayBrain == null || lastBrainKey != key) {
             lastBrainKey = key
-            overlayBrain = LyraBrain(GeminiClient(key), tools) { running ->
+            val store = LyraLocalStore(applicationContext)
+            overlayBrain = LyraBrain(
+                client = GeminiClient(key),
+                tools = tools,
+                extraContextProvider = {
+                    val personality = LyraOverlayBus.personality.value
+                    val mood = LyraOverlayBus.mood.value
+                    val memories = store.loadMemories().take(15)
+                    buildString {
+                        appendLine("Active personality: ${personality.displayName}. ${personality.promptInstruction}")
+                        appendLine("User current mood: ${mood.label} (${mood.subtitle}). ${mood.toneHint}")
+                        if (memories.isNotEmpty()) {
+                            appendLine("Saved memories (Yaadein):")
+                            memories.forEach { appendLine("- ${it.text}") }
+                        }
+                    }
+                }
+            ) { running ->
                 LyraOverlayBus.state.value = if (running) LyraState.AUTOMATING else LyraState.THINKING
             }
         }
         return overlayBrain
     }
 
-    private fun speakFromOverlay(text: String) {
-        val clean = text.trim()
+    private fun speakFromOverlay(text: String, emotion: LyraEmotion = LyraEmotion.NEUTRAL) {
+        val parsed = EmotionParser.parse(text)
+        val effectiveEmotion = if (parsed.emotion != LyraEmotion.NEUTRAL) parsed.emotion else emotion
+        val clean = parsed.cleanText.trim()
         if (clean.isEmpty()) return
+        LyraOverlayBus.emotion.value = effectiveEmotion
         if (LyraOverlayBus.stealthMode.value) {
             LyraOverlayBus.caption.value = clean.take(120)
             LyraOverlayBus.state.value = LyraState.IDLE
@@ -766,7 +796,7 @@ class LyraOverlayService : Service() {
         overlayTtsSpeaking = true
         stopRecognizerSession()
         LyraOverlayBus.state.value = LyraState.SPEAKING
-        overlayVoice?.speak(clean) ?: run {
+        overlayVoice?.speak(clean, effectiveEmotion) ?: run {
             overlayTtsSpeaking = false
             lastTtsDoneMs = System.currentTimeMillis()
             LyraOverlayBus.state.value = LyraState.IDLE
@@ -781,11 +811,21 @@ class LyraOverlayService : Service() {
         val spoken = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.trim()
         if (spoken.isNullOrEmpty()) return
 
+        // 0. Check "yaad rakhna ..." / "remember ..." shortcut
+        val memoryFact = LyraLocalStore.extractMemoryCommand(spoken)
+        if (memoryFact != null) {
+            LyraLocalStore(applicationContext).addMemory(memoryFact)
+            val ack = "Yaad rakh liya: $memoryFact"
+            Toast.makeText(this@LyraOverlayService, ack, Toast.LENGTH_SHORT).show()
+            speakFromOverlay(ack, LyraEmotion.HAPPY)
+            return
+        }
+
         // 1. Local-first routing (0 ms AI latency): CapabilityRegistry + PhoneActions
         val actionResult = CommandRouter.route(this@LyraOverlayService, spoken)
         if (actionResult != null) {
             Toast.makeText(this@LyraOverlayService, actionResult, Toast.LENGTH_SHORT).show()
-            if (!actionResult.startsWith("Stopped all")) speakFromOverlay(actionResult)
+            if (!actionResult.startsWith("Stopped all")) speakFromOverlay(actionResult, LyraEmotion.HAPPY)
             return
         }
 
@@ -796,18 +836,18 @@ class LyraOverlayService : Service() {
             return
         }
         LyraOverlayBus.state.value = LyraState.THINKING
+        LyraOverlayBus.emotion.value = LyraEmotion.THINKING
         scope.launch {
             try {
-                val reply = brain.reply(spoken)
-                Toast.makeText(this@LyraOverlayService, reply.take(120), Toast.LENGTH_SHORT).show()
-                speakFromOverlay(reply)
+                val rawReply = brain.reply(spoken)
+                val parsed = EmotionParser.parse(rawReply)
+                LyraOverlayBus.emotion.value = parsed.emotion
+                Toast.makeText(this@LyraOverlayService, parsed.cleanText.take(120), Toast.LENGTH_SHORT).show()
+                speakFromOverlay(parsed.cleanText, parsed.emotion)
             } catch (e: Exception) {
-                Toast.makeText(
-                    this@LyraOverlayService,
-                    "Error: ${e.message?.take(80) ?: "unknown"}",
-                    Toast.LENGTH_SHORT
-                ).show()
-                LyraOverlayBus.state.value = LyraState.IDLE
+                val fallback = LyraLocalStore.randomOfflineReply()
+                Toast.makeText(this@LyraOverlayService, fallback, Toast.LENGTH_SHORT).show()
+                speakFromOverlay(fallback, LyraEmotion.CARING)
             }
         }
     }
@@ -852,8 +892,9 @@ private class NeonEdgeGlowView(context: Context) : View(context) {
     private val rect = RectF()
     private val matrix = Matrix()
     private var activeState: LyraState = LyraState.IDLE
+    private var activeEmotion: LyraEmotion = LyraEmotion.NEUTRAL
     private var angle = 0f
-    private val colors = intArrayOf(
+    private var colors = intArrayOf(
         Color.parseColor("#00E5FF"),
         Color.parseColor("#7C4DFF"),
         Color.parseColor("#FF4FD8"),
@@ -874,8 +915,23 @@ private class NeonEdgeGlowView(context: Context) : View(context) {
 
     fun setLyraState(state: LyraState) {
         activeState = state
-        animator.duration = if (state == LyraState.IDLE) 3200L else 1400L
+        updateDuration()
         invalidate()
+    }
+
+    fun setEmotion(emotion: LyraEmotion) {
+        activeEmotion = emotion
+        colors = emotion.hexColors()
+        if (width > 0 && height > 0) {
+            shader = SweepGradient(width / 2f, height / 2f, colors, null)
+        }
+        updateDuration()
+        invalidate()
+    }
+
+    private fun updateDuration() {
+        val base = if (activeState == LyraState.IDLE) 3200L else 1400L
+        animator.duration = (base / activeEmotion.speedMultiplier).toLong().coerceIn(700L, 5200L)
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
@@ -921,13 +977,14 @@ private class FloatingLiveOrbView(context: Context) : View(context) {
         strokeCap = Paint.Cap.ROUND
     }
     private val matrix = Matrix()
-    private val ringColors = intArrayOf(
+    private var ringColors = intArrayOf(
         Color.parseColor("#00E5FF"),
         Color.parseColor("#7C4DFF"),
         Color.parseColor("#FF4FD8"),
         Color.parseColor("#00E5FF")
     )
     private var currentState: LyraState = LyraState.IDLE
+    private var currentEmotion: LyraEmotion = LyraEmotion.NEUTRAL
     private var phase = 0f
 
     private val animator = ValueAnimator.ofFloat(0f, 1f).apply {
@@ -940,21 +997,39 @@ private class FloatingLiveOrbView(context: Context) : View(context) {
 
     fun setLyraState(state: LyraState) {
         currentState = state
-        animator.duration = when (state) {
+        updateDuration()
+        invalidate()
+    }
+
+    fun setEmotion(emotion: LyraEmotion) {
+        currentEmotion = emotion
+        ringColors = emotion.hexColors()
+        updateDuration()
+        invalidate()
+    }
+
+    private fun updateDuration() {
+        val base = when (currentState) {
             LyraState.LISTENING, LyraState.SPEAKING -> 1100L
             LyraState.THINKING, LyraState.AUTOMATING -> 1600L
             LyraState.IDLE -> 2400L
         }
-        invalidate()
+        animator.duration = (base / currentEmotion.speedMultiplier).toLong().coerceIn(550L, 4000L)
     }
 
     override fun onDraw(canvas: Canvas) {
         val cx = width / 2f; val cy = height / 2f; val r = minOf(cx, cy)
         val pulse = 0.88f + 0.12f * sin(phase * Math.PI * 2).toFloat()
 
+        val c0 = ringColors[0]
+        val c1 = ringColors[1]
         haloPaint.shader = RadialGradient(
             cx, cy, r * pulse,
-            intArrayOf(Color.argb(190, 0, 229, 255), Color.argb(135, 124, 77, 255), Color.TRANSPARENT),
+            intArrayOf(
+                Color.argb(190, Color.red(c0), Color.green(c0), Color.blue(c0)),
+                Color.argb(135, Color.red(c1), Color.green(c1), Color.blue(c1)),
+                Color.TRANSPARENT
+            ),
             floatArrayOf(0.2f, 0.65f, 1f), Shader.TileMode.CLAMP
         )
         canvas.drawCircle(cx, cy, r * pulse, haloPaint)
@@ -972,15 +1047,9 @@ private class FloatingLiveOrbView(context: Context) : View(context) {
             LyraState.THINKING, LyraState.AUTOMATING -> Color.parseColor("#FFE0B2")
             LyraState.IDLE -> Color.parseColor("#E0F7FA")
         }
-        val coreOuter = when (currentState) {
-            LyraState.LISTENING -> Color.parseColor("#00838F")
-            LyraState.SPEAKING -> Color.parseColor("#880E4F")
-            LyraState.THINKING, LyraState.AUTOMATING -> Color.parseColor("#E65100")
-            LyraState.IDLE -> Color.parseColor("#4A148C")
-        }
         corePaint.shader = RadialGradient(
             cx, cy, r * 0.56f,
-            intArrayOf(coreInner, Color.parseColor("#00B8D4"), coreOuter),
+            intArrayOf(coreInner, c0, c1),
             floatArrayOf(0f, 0.45f, 1f), Shader.TileMode.CLAMP
         )
         canvas.drawCircle(cx, cy, r * 0.54f * (0.94f + 0.06f * pulse), corePaint)

@@ -1,9 +1,15 @@
 package com.lyra.assistant.ui
 
+import com.lyra.assistant.ai.LyraEmotion
+import com.lyra.assistant.ai.LyraPersonality
+import com.lyra.assistant.ai.MoodState
 import kotlinx.coroutines.flow.MutableStateFlow
 
 object LyraOverlayBus {
     val state = MutableStateFlow(LyraState.IDLE)
+    val emotion = MutableStateFlow(LyraEmotion.NEUTRAL)
+    val mood = MutableStateFlow(MoodState.BADHIYA)
+    val personality = MutableStateFlow(LyraPersonality.FRIENDLY_HINGLISH)
     val running = MutableStateFlow(false)
     val appMicActive = MutableStateFlow(false)
     val liveConnected = MutableStateFlow(false)

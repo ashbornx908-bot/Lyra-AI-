@@ -42,9 +42,25 @@ object LyraVoiceManager {
                 engine.setLanguage(Locale.US)
             }
         }
-        engine.setPitch(PITCH)
-        engine.setSpeechRate(SPEECH_RATE)
+        engine.setPitch(1.0f)
+        engine.setSpeechRate(1.0f)
         pickBestFemaleVoice(engine.voices.orEmpty())?.let { engine.voice = it }
+    }
+
+    /** Tunes TTS pitch and speechRate dynamically to match emotion and user mood (volume stays 1.0f). */
+    fun applyEmotionTuning(
+        engine: TextToSpeech,
+        emotion: LyraEmotion,
+        mood: MoodState = MoodState.BADHIYA
+    ) {
+        val (basePitch, baseRate) = when (emotion) {
+            LyraEmotion.HAPPY, LyraEmotion.PLAYFUL -> 1.08f to 1.05f
+            LyraEmotion.CARING -> 0.98f to 0.92f
+            LyraEmotion.THINKING, LyraEmotion.SERIOUS -> 0.95f to 0.96f
+            else -> 1.0f to 1.0f
+        }
+        engine.setPitch((basePitch + mood.pitchOffset).coerceIn(0.80f, 1.30f))
+        engine.setSpeechRate((baseRate + mood.rateOffset).coerceIn(0.80f, 1.30f))
     }
 
     fun configureMediaPlayer(player: MediaPlayer) {

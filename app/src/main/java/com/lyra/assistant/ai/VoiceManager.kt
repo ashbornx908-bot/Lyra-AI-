@@ -2,6 +2,8 @@ package com.lyra.assistant.ai
 
 import android.content.Context
 import android.content.Intent
+import android.media.AudioAttributes
+import android.media.AudioManager
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -25,7 +27,8 @@ class VoiceManager(
     private val onSpeechResult: (String) -> Unit,
     private val onFailure: (String) -> Unit,
     private val onSpeakingDone: () -> Unit,
-    private val externalSynthesizer: SpeechSynthesizer? = null
+    private val externalSynthesizer: SpeechSynthesizer? = null,
+    private val moodProvider: () -> MoodState = { MoodState.BADHIYA }
 ) {
     private val appContext = context.applicationContext
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -171,6 +174,15 @@ class VoiceManager(
         }
     }
 
+    /** Tap-to-interrupt: immediately stops TTS/ElevenLabs playback without ending the app session. */
+    fun stopSpeaking() {
+        isSpeaking = false
+        mainHandler.removeCallbacks(restartRunnable)
+        runCatching { externalSynthesizer?.stop() }
+        runCatching { tts?.stop() }
+        onSpeakingDone()
+    }
+
     /** #12 STOP_ALL kill-switch: immediately halts TTS playback and mic recognition. */
     fun stopAll() {
         isContinuousMode = false
@@ -184,8 +196,15 @@ class VoiceManager(
         runCatching { tts?.stop() }
     }
 
-    fun speak(text: String) {
-        val clean = cleanForTts(text)
+    fun speak(text: String, emotion: LyraEmotion = LyraEmotion.NEUTRAL) {
+        val parsed = EmotionParser.parse(text)
+        val effectiveEmotion = if (parsed.emotion != LyraEmotion.NEUTRAL) parsed.emotion else emotion
+        val clean = cleanForTts(parsed.cleanText)
+        if (clean.isEmpty()) {
+            isSpeaking = false
+            onSpeakingDone()
+            return
+        }
         val ext = externalSynthesizer
         if (ext != null) {
             isSpeaking = true
@@ -203,14 +222,14 @@ class VoiceManager(
                     onSpeakingDone()
                     scheduleRestartIfContinuous(600L)
                 },
-                onError = { speakWithAndroidTts(clean) }
+                onError = { speakWithAndroidTts(clean, effectiveEmotion) }
             )
             return
         }
-        speakWithAndroidTts(clean)
+        speakWithAndroidTts(clean, effectiveEmotion)
     }
 
-    private fun speakWithAndroidTts(clean: String) {
+    private fun speakWithAndroidTts(clean: String, emotion: LyraEmotion) {
         val engine = tts
         if (!ttsReady || engine == null) {
             isSpeaking = false
@@ -218,6 +237,9 @@ class VoiceManager(
             scheduleRestartIfContinuous(600L)
             return
         }
+        val mood = runCatching { moodProvider() }.getOrDefault(MoodState.BADHIYA)
+        LyraVoiceManager.applyEmotionTuning(engine, emotion, mood)
+
         isSpeaking = true
         mainHandler.removeCallbacks(restartRunnable)
         mainHandler.post {

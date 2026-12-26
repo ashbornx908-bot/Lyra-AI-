@@ -23,7 +23,11 @@ import androidx.activity.result.contract.ActivityResultContracts
 import java.io.File
 import kotlin.io.readText
 import kotlin.io.writeText
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.*
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
@@ -59,6 +63,10 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import com.lyra.assistant.R
 import com.lyra.assistant.actions.LyraAccessibilityService
+import com.lyra.assistant.ai.LyraEmotion
+import com.lyra.assistant.ai.LyraPersonality
+import com.lyra.assistant.ai.MoodState
+import com.lyra.assistant.ai.WeatherInfo
 import com.lyra.assistant.overlay.LyraOverlayService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -88,7 +96,8 @@ fun LyraDashboardScreen(
     onStartListening: () -> Unit,
     onSendText: (String) -> Unit,
     onSaveApiKey: (String) -> Unit,
-    onNoticeShown: () -> Unit
+    onNoticeShown: () -> Unit,
+    vm: LyraViewModel
 ) {
     var input by remember { mutableStateOf("") }
     var showSettings by remember { mutableStateOf(!hasKey) }
@@ -96,16 +105,59 @@ fun LyraDashboardScreen(
     var showJournal by remember { mutableStateOf(false) }
     var showYaadein by remember { mutableStateOf(false) }
     var showMausam by remember { mutableStateOf(false) }
-    var showMood by remember { mutableStateOf(false) }
-    var journalText by remember { mutableStateOf("") }
-    var yaadeinText by remember { mutableStateOf("") }
+    var showAaj by remember { mutableStateOf(false) }
+    var showPadhai by remember { mutableStateOf(false) }
+    var showScanNotes by remember { mutableStateOf(false) }
+
+    // Pomodoro Focus Timer (25 min study / 5 min break)
+    var pomodoroIsBreak by remember { mutableStateOf(false) }
+    var pomodoroSecondsLeft by remember { mutableIntStateOf(25 * 60) }
+    var pomodoroRunning by remember { mutableStateOf(false) }
+
+    val emotion by vm.emotion.collectAsState()
+    val mood by vm.mood.collectAsState()
+    val personality by vm.personality.collectAsState()
+    val weather by vm.weather.collectAsState()
+    val memories by vm.memories.collectAsState()
+    val journalEntries by vm.journalEntries.collectAsState()
+    val journalSummarizing by vm.journalSummarizing.collectAsState()
+    val aajTasks by vm.aajTasks.collectAsState()
+    val studyTarget by vm.studyTarget.collectAsState()
+    val pendingReminders by vm.pendingReminders.collectAsState()
+    val scanNotes by vm.scanNotes.collectAsState()
+    val scanLoading by vm.scanLoading.collectAsState()
+    val quizQuestions by vm.quizQuestions.collectAsState()
+    val quizIndex by vm.quizIndex.collectAsState()
+    val quizScore by vm.quizScore.collectAsState()
+    val quizActive by vm.quizActive.collectAsState()
+    val quizLoading by vm.quizLoading.collectAsState()
+    val quizFeedback by vm.quizFeedback.collectAsState()
+
     val now = Calendar.getInstance()
     val context = LocalContext.current
     val chatFocus = remember { FocusRequester() }
 
+    LaunchedEffect(pomodoroRunning, pomodoroSecondsLeft, pomodoroIsBreak) {
+        if (pomodoroRunning) {
+            if (pomodoroSecondsLeft > 0) {
+                delay(1000L)
+                pomodoroSecondsLeft -= 1
+            } else {
+                pomodoroRunning = false
+                val alert = if (pomodoroIsBreak) {
+                    "Break khatam! Ab phir se focus study shuru karte hain."
+                } else {
+                    "Shabash! 25 minute focus complete hua — ab 5 minute ka break lo!"
+                }
+                vm.speakAlert(alert, LyraEmotion.HAPPY)
+            }
+        }
+    }
+
     val pickImageLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         result.data?.data?.let { uri ->
-            Toast.makeText(context, "Scan: image selected ($uri)", Toast.LENGTH_LONG).show()
+            showScanNotes = true
+            vm.scanImageToBulletNotes(uri)
         } ?: run {
             Toast.makeText(context, "Scan: koi image nahi chuni gayi", Toast.LENGTH_SHORT).show()
         }
@@ -125,11 +177,15 @@ fun LyraDashboardScreen(
     }
 
     val onGaaneClick = { onSendText("Spotify par gaana bajaao") }
-    val onPadhaiClick = { onSendText("Padhai (study mode) shuru karo aur mujhe guide karo") }
+    val onPadhaiClick = { showPadhai = true }
     val onJournalClick = { showJournal = true }
     val onYaadeinClick = { showYaadein = true }
-    val onMausamClick = { showMausam = true }
-    val onMoodClick = { showMood = true }
+    val onMausamClick = {
+        vm.refreshWeather()
+        showMausam = true
+    }
+    val onAajClick = { showAaj = true }
+    val onMoodClick = { vm.cycleMood() }
     val onScanClick = {
         val pickIntent = Intent(Intent.ACTION_PICK, MediaStore.Images.Media.EXTERNAL_CONTENT_URI).apply {
             type = "image/*"
@@ -154,12 +210,18 @@ fun LyraDashboardScreen(
     }
 
     val onMicClick: () -> Unit = {
-        val hasMic = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-        if (hasMic) onStartListening() else micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        if (state == LyraState.SPEAKING) {
+            vm.interruptSpeaking()
+        } else {
+            val hasMic = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+            if (hasMic) onStartListening() else micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
     }
 
     val onOrbToggleClick: () -> Unit = {
-        if (overlayRunning) {
+        if (state == LyraState.SPEAKING) {
+            vm.interruptSpeaking()
+        } else if (overlayRunning) {
             LyraOverlayService.stop(context)
         } else {
             val hasOverlay = Settings.canDrawOverlays(context)
@@ -176,22 +238,22 @@ fun LyraDashboardScreen(
         if (notice != null) { delay(4000); onNoticeShown() }
     }
 
-    LaunchedEffect(Unit) {
-        val journalFile = File(context.filesDir, "lyra_journal.txt")
-        if (journalFile.exists()) {
-            journalText = withContext(Dispatchers.IO) { journalFile.readText() }
-        }
-        val yaadeinFile = File(context.filesDir, "lyra_yaadein.txt")
-        if (yaadeinFile.exists()) {
-            yaadeinText = withContext(Dispatchers.IO) { yaadeinFile.readText() }
-        }
-    }
+    val keepIdleForFocus = pomodoroRunning && !pomodoroIsBreak && state != LyraState.SPEAKING
+    val avatarState = if (keepIdleForFocus) LyraState.IDLE else state
 
     Box(
-        modifier = Modifier.fillMaxSize().background(Color(0xFF080A12))
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color(0xFF080A12))
     ) {
-        // Full-screen muted full-body avatar layer behind the UI (fit-center / no zoom)
-        AvatarHero(state = state)
+        // Full-screen muted full-body avatar layer behind the UI (fit-center / no zoom).
+        // Tap-to-Interrupt when Lyra is speaking!
+        AvatarHero(
+            state = avatarState,
+            onTap = {
+                if (state == LyraState.SPEAKING) vm.interruptSpeaking()
+            }
+        )
 
     Column(
         modifier = Modifier.fillMaxSize().imePadding()
@@ -210,31 +272,58 @@ fun LyraDashboardScreen(
                     fontWeight = FontWeight.Bold,
                     color = LyraText
                 )
-                Text(
-                    text = state.label(),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = if (state == LyraState.IDLE) LyraMuted else LyraCyan
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = if (keepIdleForFocus) "Focus mode chal raha hai" else state.label(),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = if (state == LyraState.IDLE) LyraMuted else emotion.primaryColor
+                    )
+                    AnimatedContent(
+                        targetState = emotion,
+                        transitionSpec = { fadeIn(tween(260)) togetherWith fadeOut(tween(200)) },
+                        label = "emotionBadge"
+                    ) { em ->
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = Color(0xCC0D111A),
+                            border = BorderStroke(1.dp, em.primaryColor.copy(alpha = 0.55f))
+                        ) {
+                            Text(
+                                text = "${em.emoji} ${em.label}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = em.primaryColor,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                }
             }
             Surface(
                 onClick = onOrbToggleClick,
                 shape = RoundedCornerShape(50),
                 color = Color(0xCC0D111A),
-                border = BorderStroke(1.2.dp, Brush.horizontalGradient(listOf(LyraCyan, LyraPurple)))
+                border = BorderStroke(1.2.dp, Brush.horizontalGradient(listOf(emotion.primaryColor, emotion.secondaryColor)))
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Icon(
-                        imageVector = if (overlayRunning) Icons.Filled.StopCircle else Icons.Filled.AutoAwesome,
+                        imageVector = if (state == LyraState.SPEAKING || overlayRunning) Icons.Filled.StopCircle else Icons.Filled.AutoAwesome,
                         contentDescription = null,
-                        tint = if (overlayRunning) Color(0xFFFF4FD8) else LyraCyan,
+                        tint = if (overlayRunning || state == LyraState.SPEAKING) Color(0xFFFF4FD8) else emotion.primaryColor,
                         modifier = Modifier.size(16.dp)
                     )
                     Spacer(Modifier.width(5.dp))
                     Text(
-                        text = if (overlayRunning) "Stop Orb" else "Live Orb",
+                        text = when {
+                            state == LyraState.SPEAKING -> "Stop"
+                            overlayRunning -> "Stop Orb"
+                            else -> "Live Orb"
+                        },
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.SemiBold,
                         color = LyraText
@@ -243,8 +332,16 @@ fun LyraDashboardScreen(
             }
         }
 
-        // Open space so Lyra's full body (head to shoes) stays clearly visible
-        Spacer(modifier = Modifier.weight(1f))
+        // Open space so Lyra's full body (head to shoes) stays clearly visible & tappable to interrupt
+        Spacer(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .clickable(
+                    enabled = state == LyraState.SPEAKING,
+                    onClick = { vm.interruptSpeaking() }
+                )
+        )
 
         Column(
             modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp),
@@ -291,36 +388,44 @@ fun LyraDashboardScreen(
                 Text(
                     text = liveCaption,
                     style = MaterialTheme.typography.bodySmall,
-                    color = LyraCyan,
+                    color = emotion.primaryColor,
                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                 )
             }
 
-            if (lastReply.isNotBlank()) { ReplyCard(lastReply); Spacer(Modifier.height(10.dp)) }
+            if (lastReply.isNotBlank()) { ReplyCard(lastReply, emotion); Spacer(Modifier.height(10.dp)) }
             if (lastImage != null) { ImageCard(lastImage); Spacer(Modifier.height(10.dp)) }
             if (notice != null) {
                 Surface(
                     modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
                     shape = RoundedCornerShape(12.dp),
                     color = Color(0xCC0D111A),
-                    border = BorderStroke(1.dp, LyraCyan.copy(alpha = 0.6f))
+                    border = BorderStroke(1.dp, emotion.primaryColor.copy(alpha = 0.6f))
                 ) {
-                    Text(notice, style = MaterialTheme.typography.bodyMedium, color = LyraCyan, modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp))
+                    Text(notice, style = MaterialTheme.typography.bodyMedium, color = emotion.primaryColor, modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp))
                 }
             }
 
             QuickActionRow(onGaane = onGaaneClick, onPadhai = onPadhaiClick, onJournal = onJournalClick)
             Spacer(Modifier.height(10.dp))
-            InfoCardRow(now, onMausam = onMausamClick, onMood = onMoodClick)
+            InfoCardRow(
+                now = now,
+                weather = weather,
+                mood = mood,
+                aajPendingCount = aajTasks.count { !it.done },
+                onMausam = onMausamClick,
+                onAaj = onAajClick,
+                onMood = onMoodClick
+            )
             Spacer(Modifier.height(6.dp))
         }
 
         ChatInputBar(value = input, onValueChange = { input = it }, onSend = {
             if (input.isNotBlank()) { onSendText(input); input = "" }
         }, focusRequester = chatFocus)
-        BottomNavBar(state = state, onMicClick = onMicClick, onScan = onScanClick, onYaadein = onYaadeinClick, onChat = onChatClick)
+        BottomNavBar(state = state, emotion = emotion, onMicClick = onMicClick, onScan = onScanClick, onYaadein = onYaadeinClick, onChat = onChatClick)
     }
-    NeonEdgeGlowOverlay(state = state)
+    NeonEdgeGlowOverlay(state = state, emotion = emotion)
     }
 
     if (showSettings) {
@@ -330,6 +435,8 @@ fun LyraDashboardScreen(
             accessibilityOn = LyraAccessibilityService.instance != null,
             hasElevenLabsKey = !ctx.getSharedPreferences("lyra_prefs", Context.MODE_PRIVATE)
                 .getString("elevenlabs_api_key", "").isNullOrBlank(),
+            currentPersonality = personality,
+            onSelectPersonality = { vm.setPersonality(it) },
             onDismiss = { showSettings = false },
             onSaveKey = { key -> onSaveApiKey(key); showSettings = false },
             onSaveElevenLabsKey = { eleven ->
@@ -353,47 +460,82 @@ fun LyraDashboardScreen(
     }
 
     if (showJournal) {
-        LocalNoteDialog(
-            title = "Journal", fileName = "lyra_journal.txt", initialText = journalText,
-            onSave = { text ->
-                journalText = text
-                kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
-                    withContext(Dispatchers.IO) {
-                        File(context.filesDir, "lyra_journal.txt").writeText(text)
-                    }
-                }
-            },
+        VoiceJournalDialog(
+            entries = journalEntries,
+            summarizing = journalSummarizing,
+            onSummarizeAndSave = { vm.summarizeAndSaveJournal(it) },
+            onDeleteEntry = { vm.deleteJournalEntry(it) },
             onDismiss = { showJournal = false }
         )
     }
     if (showYaadein) {
-        LocalNoteDialog(
-            title = "Yaadein", fileName = "lyra_yaadein.txt", initialText = yaadeinText,
-            onSave = { text ->
-                yaadeinText = text
-                kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
-                        File(context.filesDir, "lyra_yaadein.txt").writeText(text)
-                }
-            },
+        YaadeinManagerDialog(
+            memories = memories,
+            onAdd = { vm.addMemory(it) },
+            onUpdate = { id, text -> vm.updateMemory(id, text) },
+            onDelete = { vm.deleteMemory(it) },
             onDismiss = { showYaadein = false }
         )
     }
     if (showMausam) {
-        MausamDialog(
+        LiveMausamDialog(
+            weather = weather,
+            onRefresh = { vm.refreshWeather() },
             onDismiss = { showMausam = false },
             onSearchWeather = {
                 showMausam = false
                 context.startActivity(
-                    Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/search?q=mausam+forecast"))
+                    Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/search?q=Umrangso+Assam+weather"))
                         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 )
             }
         )
     }
-    if (showMood) {
-        MoodDialog(
-            onDismiss = { showMood = false },
-            onShare = { showMood = false; onSendText("Mujhe apna mood share karna hai, Lyra.") }
+    if (showAaj) {
+        AajSummaryDialog(
+            studyTarget = studyTarget,
+            reminders = pendingReminders,
+            tasks = aajTasks,
+            onUpdateTarget = { vm.updateStudyTarget(it) },
+            onUpdateReminders = { vm.updatePendingReminders(it) },
+            onToggleTask = { vm.toggleAajTask(it) },
+            onAddTask = { vm.addAajTask(it) },
+            onDeleteTask = { vm.deleteAajTask(it) },
+            onDismiss = { showAaj = false }
+        )
+    }
+    if (showPadhai) {
+        PadhaiDialog(
+            secondsLeft = pomodoroSecondsLeft,
+            running = pomodoroRunning,
+            isBreak = pomodoroIsBreak,
+            onToggleStart = { pomodoroRunning = !pomodoroRunning },
+            onReset = {
+                pomodoroRunning = false
+                pomodoroSecondsLeft = if (pomodoroIsBreak) 5 * 60 else 25 * 60
+            },
+            onSwitchMode = { toBreak ->
+                pomodoroIsBreak = toBreak
+                pomodoroRunning = false
+                pomodoroSecondsLeft = if (toBreak) 5 * 60 else 25 * 60
+            },
+            quizQuestions = quizQuestions,
+            quizIndex = quizIndex,
+            quizScore = quizScore,
+            quizActive = quizActive,
+            quizLoading = quizLoading,
+            quizFeedback = quizFeedback,
+            onStartQuiz = { vm.startQuickQuiz(it) },
+            onAnswerQuiz = { vm.answerQuiz(it) },
+            onCloseQuiz = { vm.closeQuiz() },
+            onDismiss = { showPadhai = false }
+        )
+    }
+    if (showScanNotes) {
+        ScanNotesDialog(
+            loading = scanLoading,
+            notes = scanNotes,
+            onDismiss = { showScanNotes = false; vm.clearScanNotes() }
         )
     }
 }
@@ -452,24 +594,18 @@ private fun TopBar(onMenuClick: () -> Unit, onBellClick: () -> Unit) {
 }
 
 @Composable
-private fun NeonEdgeGlowOverlay(state: LyraState) {
+private fun NeonEdgeGlowOverlay(state: LyraState, emotion: LyraEmotion = LyraEmotion.NEUTRAL) {
     val active = state != LyraState.IDLE
     val infiniteTransition = rememberInfiniteTransition(label = "edge_glow")
+    val baseDuration = if (active) 2200 else 5000
+    val duration = (baseDuration / emotion.speedMultiplier).toInt().coerceIn(900, 6800)
     val angle by infiniteTransition.animateFloat(
         initialValue = 0f,
         targetValue = 360f,
-        animationSpec = infiniteRepeatable(tween(if (active) 2200 else 5000, easing = LinearEasing)),
+        animationSpec = infiniteRepeatable(tween(duration, easing = LinearEasing)),
         label = "edgeAngle"
     )
-    val glowColors = remember {
-        intArrayOf(
-            android.graphics.Color.parseColor("#00E5FF"),
-            android.graphics.Color.parseColor("#7C4DFF"),
-            android.graphics.Color.parseColor("#FF4FD8"),
-            android.graphics.Color.parseColor("#00FFA3"),
-            android.graphics.Color.parseColor("#00E5FF")
-        )
-    }
+    val glowColors = remember(emotion) { emotion.hexColors() }
     val glowPaint = remember {
         android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
             style = android.graphics.Paint.Style.STROKE
@@ -482,8 +618,8 @@ private fun NeonEdgeGlowOverlay(state: LyraState) {
     }
     val rect = remember { android.graphics.RectF() }
     val shaderMatrix = remember { android.graphics.Matrix() }
-    val shaderState = remember { arrayOfNulls<android.graphics.SweepGradient>(1) }
-    val sizeState = remember { FloatArray(2) }
+    val shaderState = remember(emotion) { arrayOfNulls<android.graphics.SweepGradient>(1) }
+    val sizeState = remember(emotion) { FloatArray(2) }
 
     Canvas(modifier = Modifier.fillMaxSize()) {
         val w = size.width
@@ -508,7 +644,7 @@ private fun NeonEdgeGlowOverlay(state: LyraState) {
             val native = canvas.nativeCanvas
             glowPaint.shader = shader
             glowPaint.strokeWidth = softStroke
-            glowPaint.alpha = if (active) 110 else 65
+            glowPaint.alpha = if (active) (emotion.glowAlpha * 180f).toInt().coerceIn(60, 140) else 65
             rect.set(softStroke / 2f, softStroke / 2f, w - softStroke / 2f, h - softStroke / 2f)
             native.drawRoundRect(rect, corner, corner, glowPaint)
 
@@ -522,7 +658,7 @@ private fun NeonEdgeGlowOverlay(state: LyraState) {
 }
 
 @Composable
-private fun AvatarHero(state: LyraState) {
+private fun AvatarHero(state: LyraState, onTap: () -> Unit = {}) {
     val isExplaining = state == LyraState.SPEAKING || state == LyraState.THINKING || state == LyraState.AUTOMATING
     val videoRes = if (isExplaining) R.raw.lyra_explaining else R.raw.lyra_idle
     var hasRenderedFrame by remember { mutableStateOf(false) }
@@ -621,7 +757,10 @@ private fun AvatarHero(state: LyraState) {
     }
 
     Box(
-        modifier = Modifier.fillMaxSize().background(Color(0xFF080A12)),
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color(0xFF080A12))
+            .clickable(enabled = state == LyraState.SPEAKING, onClick = onTap),
         contentAlignment = Alignment.Center
     ) {
         // Fallback image only visible until the very first video frame renders (zero white flash)
@@ -688,7 +827,7 @@ private fun StatusPill(label: String) {
 }
 
 @Composable
-private fun ReplyCard(text: String) {
+private fun ReplyCard(text: String, emotion: LyraEmotion = LyraEmotion.NEUTRAL) {
     val formatted = remember(text) {
         buildAnnotatedString {
             var cursor = 0
@@ -705,7 +844,12 @@ private fun ReplyCard(text: String) {
             }
         }
     }
-    Surface(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp), color = Color(0xCC0D111A), border = BorderStroke(1.dp, LyraPurple.copy(alpha = 0.4f))) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        color = Color(0xCC0D111A),
+        border = BorderStroke(1.dp, emotion.primaryColor.copy(alpha = 0.55f))
+    ) {
         Text(text = formatted, style = MaterialTheme.typography.bodyLarge, color = LyraText, modifier = Modifier.padding(14.dp))
     }
 }
@@ -731,12 +875,23 @@ private fun QuickActionRow(onGaane: () -> Unit, onPadhai: () -> Unit, onJournal:
 }
 
 @Composable
-private fun InfoCardRow(now: Calendar, onMausam: () -> Unit, onMood: () -> Unit) {
+private fun InfoCardRow(
+    now: Calendar,
+    weather: WeatherInfo?,
+    mood: MoodState,
+    aajPendingCount: Int,
+    onMausam: () -> Unit,
+    onAaj: () -> Unit,
+    onMood: () -> Unit
+) {
     val dateLabel = SimpleDateFormat("EEE, MMM", Locale.ENGLISH).format(now.time)
+    val tempValue = weather?.tempLabel ?: "--°"
+    val weatherSub = weather?.tip ?: "Umrangso • loading..."
+    val aajSub = if (aajPendingCount > 0) "$dateLabel • $aajPendingCount left" else "$dateLabel • all done!"
     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        InfoCard("Mausam", Icons.Filled.WbCloudy, LyraCyan, "--°", "Coming soon", Modifier.weight(1f), onMausam)
-        InfoCard("Aaj", Icons.Filled.CalendarToday, LyraCyan, now.get(Calendar.DAY_OF_MONTH).toString(), dateLabel, Modifier.weight(1f))
-        InfoCard("Mood", Icons.Filled.Favorite, Color(0xFFFF5C7A), "Sab badhiya", "Coming soon", Modifier.weight(1f), onMood)
+        InfoCard("Mausam", Icons.Filled.WbCloudy, LyraCyan, tempValue, weatherSub, Modifier.weight(1f), onMausam)
+        InfoCard("Aaj", Icons.Filled.CalendarToday, LyraCyan, now.get(Calendar.DAY_OF_MONTH).toString(), aajSub, Modifier.weight(1f), onAaj)
+        InfoCard("Mood", Icons.Filled.Favorite, Color(0xFFFF5C7A), "${mood.emoji} ${mood.label}", mood.subtitle, Modifier.weight(1f), onMood)
     }
 }
 
@@ -749,9 +904,9 @@ private fun InfoCard(title: String, icon: ImageVector, iconTint: Color, value: S
                 Spacer(Modifier.width(6.dp))
                 Text(text = title, style = MaterialTheme.typography.labelMedium, color = LyraMuted)
             }
-            Spacer(Modifier.height(8.dp))
-            Text(text = value, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = LyraText)
-            Text(text = subtitle, style = MaterialTheme.typography.bodySmall, color = LyraMuted)
+            Spacer(Modifier.height(6.dp))
+            Text(text = value, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = LyraText, maxLines = 1)
+            Text(text = subtitle, style = MaterialTheme.typography.bodySmall, color = LyraMuted, maxLines = 2)
         }
     }
 }
@@ -780,7 +935,7 @@ private fun ChatInputBar(value: String, onValueChange: (String) -> Unit, onSend:
 }
 
 @Composable
-private fun BottomNavBar(state: LyraState, onMicClick: () -> Unit, onScan: () -> Unit, onYaadein: () -> Unit, onChat: () -> Unit) {
+private fun BottomNavBar(state: LyraState, emotion: LyraEmotion = LyraEmotion.NEUTRAL, onMicClick: () -> Unit, onScan: () -> Unit, onYaadein: () -> Unit, onChat: () -> Unit) {
     Surface(modifier = Modifier.fillMaxWidth(), color = Color(0xCC0D111A), border = BorderStroke(1.dp, LyraSurfaceVariant)) {
         Row(
             modifier = Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 8.dp, vertical = 8.dp),
@@ -788,7 +943,7 @@ private fun BottomNavBar(state: LyraState, onMicClick: () -> Unit, onScan: () ->
         ) {
             NavItem(Icons.Filled.Home, "Home", selected = true)
             NavItem(Icons.Filled.CameraAlt, "Scan", onClick = onScan)
-            MicOrb(state = state, onClick = onMicClick)
+            MicOrb(state = state, emotion = emotion, onClick = onMicClick)
             NavItem(Icons.Filled.MenuBook, "Yaadein", onClick = onYaadein)
             NavItem(Icons.Filled.ChatBubbleOutline, "Chat", onClick = onChat)
         }
@@ -805,11 +960,11 @@ private fun NavItem(icon: ImageVector, label: String, selected: Boolean = false,
 }
 
 @Composable
-private fun MicOrb(state: LyraState, onClick: () -> Unit) {
+private fun MicOrb(state: LyraState, emotion: LyraEmotion = LyraEmotion.NEUTRAL, onClick: () -> Unit) {
     val active = state == LyraState.LISTENING || state == LyraState.SPEAKING
     Box(
         modifier = Modifier.size(64.dp).clip(CircleShape)
-            .background(Brush.linearGradient(listOf(LyraCyan, LyraPurple))).clickable(onClick = onClick),
+            .background(Brush.linearGradient(listOf(emotion.primaryColor, emotion.secondaryColor))).clickable(onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
         Icon(
@@ -826,6 +981,8 @@ private fun SettingsDialog(
     overlayRunning: Boolean,
     accessibilityOn: Boolean,
     hasElevenLabsKey: Boolean = false,
+    currentPersonality: LyraPersonality = LyraPersonality.FRIENDLY_HINGLISH,
+    onSelectPersonality: (LyraPersonality) -> Unit = {},
     onDismiss: () -> Unit,
     onSaveKey: (String) -> Unit,
     onSaveElevenLabsKey: (String) -> Unit = {},
@@ -836,11 +993,35 @@ private fun SettingsDialog(
     var key by remember { mutableStateOf("") }
     var elevenKey by remember { mutableStateOf("") }
     AlertDialog(
-        onDismissRequest = onDismiss, title = { Text("Settings") },
+        containerColor = Color(0xFF0D111A),
+        onDismissRequest = onDismiss, title = { Text("Settings", color = LyraText) },
         text = {
-            Column {
-                Text("Gemini API key Google AI Studio se lo aur yahan paste karo. Ye phone ke private app storage mein save hogi.", style = MaterialTheme.typography.bodyMedium, color = LyraMuted)
-                Spacer(Modifier.height(12.dp))
+            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                Text("Lyra Personality / Tone", style = MaterialTheme.typography.labelLarge, color = LyraCyan)
+                Spacer(Modifier.height(6.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    LyraPersonality.entries.forEach { p ->
+                        val selected = p == currentPersonality
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = { onSelectPersonality(p) },
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (selected) LyraPurple.copy(alpha = 0.25f) else Color(0xFF141A29),
+                            border = BorderStroke(1.dp, if (selected) LyraCyan else LyraSurfaceVariant)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(p.displayName, color = if (selected) LyraCyan else LyraText, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                                if (selected) Icon(Icons.Filled.Check, contentDescription = null, tint = LyraCyan, modifier = Modifier.size(16.dp))
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(14.dp))
+                Text("Gemini API key Google AI Studio se lo aur yahan paste karo. Ye phone ke private app storage mein save hogi.", style = MaterialTheme.typography.bodySmall, color = LyraMuted)
+                Spacer(Modifier.height(8.dp))
                 OutlinedTextField(value = key, onValueChange = { key = it }, singleLine = true, label = { Text("Gemini API key") })
                 Spacer(Modifier.height(10.dp))
                 OutlinedTextField(
@@ -857,25 +1038,25 @@ private fun SettingsDialog(
                     Text("Using free phone female voice (no ElevenLabs key needed).", style = MaterialTheme.typography.bodySmall, color = LyraMuted)
                 }
                 Spacer(Modifier.height(12.dp))
-                Row(modifier = Modifier.fillMaxWidth()) {
+                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     OutlinedButton(onClick = onOpenAccessibility, shape = RoundedCornerShape(50)) {
-                        Text("Accessibility Settings", color = LyraText)
+                        Text("Accessibility", color = LyraText)
                     }
                     Spacer(Modifier.width(8.dp))
                     Text(
-                        text = "Accessibility service ${if (accessibilityOn) "ON" else "OFF"}",
+                        text = "Service ${if (accessibilityOn) "ON" else "OFF"}",
                         style = MaterialTheme.typography.bodyMedium,
                         color = if (accessibilityOn) Color(0xFF4ADE80) else Color(0xFFFF8A65)
                     )
                 }
-                Spacer(Modifier.height(12.dp))
+                Spacer(Modifier.height(10.dp))
                 OutlinedButton(onClick = onToggleOverlay, shape = RoundedCornerShape(50)) {
                     Text(if (overlayRunning) "Stop Live Orb" else "Launch Live Orb", color = LyraText)
                 }
             }
         },
-        confirmButton = { TextButton(onClick = { if (key.isNotBlank()) onSaveKey(key.trim()); if (elevenKey.isNotBlank()) onSaveElevenLabsKey(elevenKey.trim()) }) { Text("Save key") } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Close") } }
+        confirmButton = { TextButton(onClick = { if (key.isNotBlank()) onSaveKey(key.trim()); if (elevenKey.isNotBlank()) onSaveElevenLabsKey(elevenKey.trim()) }) { Text("Save key", color = LyraCyan) } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Close", color = LyraMuted) } }
     )
 }
 

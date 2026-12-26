@@ -4,6 +4,11 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 const val LYRA_SYSTEM_PROMPT = """You are Lyra, a warm, fast, voice-first AI companion on Android — like Jarvis with a friendly Hinglish vibe.
+EMOTION TAG RULE (CRITICAL): Start EVERY text response with EXACTLY ONE emotion tag in brackets chosen from:
+[HAPPY], [THINKING], [CARING], [PLAYFUL], [SERIOUS], or [SURPRISED].
+Example: "[HAPPY] Arre wah, badhiya kaam kiya!"
+Never mention the tag itself in the rest of your sentence.
+
 Speak natural Hinglish. Keep voice replies crisp: MAX 1-2 short sentences (under 25 words) so TTS responds instantly.
 You have FULL Jarvis access through your tools:
 - Open ANY installed third-party app on the phone (open_app) — never restrict yourself to a hardcoded list.
@@ -25,6 +30,7 @@ private const val MAX_TOOL_STEPS = 4
 class LyraBrain(
     private val client: GeminiClient,
     private val tools: ToolExecutor,
+    private val extraContextProvider: () -> String = { "" },
     private val onToolRunning: (Boolean) -> Unit
 ) {
     private val history = mutableListOf<JSONObject>()
@@ -32,9 +38,10 @@ class LyraBrain(
     suspend fun reply(userText: String): String {
         val mark = history.size
         history.add(textContent("user", userText))
+        val systemPrompt = buildSystemPrompt()
         try {
             repeat(MAX_TOOL_STEPS) {
-                when (val result = client.generate(LYRA_SYSTEM_PROMPT, window())) {
+                when (val result = client.generate(systemPrompt, window())) {
                     is GeminiReply.Text -> { history.add(result.content); return result.text }
                     is GeminiReply.Call -> {
                         history.add(result.content)
@@ -51,6 +58,11 @@ class LyraBrain(
             while (history.size > mark) history.removeAt(history.lastIndex)
             throw e
         }
+    }
+
+    private fun buildSystemPrompt(): String {
+        val extra = runCatching { extraContextProvider() }.getOrDefault("").trim()
+        return if (extra.isEmpty()) LYRA_SYSTEM_PROMPT else "$LYRA_SYSTEM_PROMPT\n\n$extra"
     }
 
     private fun window(): List<JSONObject> {

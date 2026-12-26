@@ -92,7 +92,8 @@ class MainActivity : ComponentActivity() {
                             onStartListening = vm::startListening,
                             onSendText = vm::sendText,
                             onSaveApiKey = vm::saveApiKey,
-                            onNoticeShown = vm::clearNotice
+                            onNoticeShown = vm::clearNotice,
+                            vm = vm
                         )
                     }
                 }

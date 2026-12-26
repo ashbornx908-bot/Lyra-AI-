@@ -81,6 +81,68 @@ class GeminiClient(private val apiKey: String) {
             throw lastError ?: IOException("Gemini se connect nahi ho paaya, thodi der baad try karo.")
         }
 
+    suspend fun generateWithImage(
+        systemPrompt: String,
+        promptText: String,
+        jpegBytes: ByteArray
+    ): String = withContext(Dispatchers.IO) {
+        val base64 = android.util.Base64.encodeToString(jpegBytes, android.util.Base64.NO_WRAP)
+        val parts = JSONArray()
+            .put(JSONObject().put("text", promptText))
+            .put(
+                JSONObject().put(
+                    "inlineData",
+                    JSONObject()
+                        .put("mimeType", "image/jpeg")
+                        .put("data", base64)
+                )
+            )
+        val contents = listOf(JSONObject().put("role", "user").put("parts", parts))
+        val body = JSONObject()
+            .put(
+                "systemInstruction",
+                JSONObject().put("parts", JSONArray().put(JSONObject().put("text", systemPrompt)))
+            )
+            .put("contents", JSONArray(contents))
+            .put(
+                "generationConfig",
+                JSONObject().put("maxOutputTokens", 900).put("temperature", 0.5)
+            )
+        val payload = body.toString().toByteArray(Charsets.UTF_8)
+        var lastError: IOException? = null
+
+        for ((index, model) in models.withIndex()) {
+            val url = URL("https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent")
+            val conn = (url.openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 20_000
+                readTimeout = 60_000
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json")
+                setRequestProperty("x-goog-api-key", apiKey)
+            }
+            try {
+                conn.outputStream.use { it.write(payload) }
+                val code = conn.responseCode
+                val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+                val raw = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+                if (code in 200..299) {
+                    val reply = parseReply(raw)
+                    if (reply is GeminiReply.Text) return@withContext reply.text
+                    throw IOException("Image analysis mein text nahi mila.")
+                }
+                val error = IOException(friendlyError(code, raw))
+                if (lastError == null || code != 404) lastError = error
+                val retryable = code == 404 || code == 429 || code in 500..504
+                if (!retryable || index == models.lastIndex) throw lastError ?: error
+            } finally {
+                conn.disconnect()
+            }
+            delay(500L)
+        }
+        throw lastError ?: IOException("Image scan fail ho gaya, phir try karo.")
+    }
+
     private fun friendlyError(code: Int, raw: String): String {
         val apiMessage = runCatching {
             JSONObject(raw).optJSONObject("error")?.optString("message")?.trim()
