@@ -277,6 +277,25 @@ class VoiceManager(
         mainHandler.post { onSpeakingDone() }
     }
 
+    /** Tap-to-interrupt barge-in: immediately halts TTS, clears callbacks, and resumes listening after ~250ms. */
+    fun interruptAndResumeListening(delayMs: Long = 250L) {
+        speakSeq.incrementAndGet()
+        activeBaseId = ""
+        isSpeaking = false
+        lastCallbackText = ""
+        lastCallbackMs = 0L
+        pendingSpeakRunnable?.let { mainHandler.removeCallbacks(it) }
+        pendingSpeakRunnable = null
+        mainHandler.removeCallbacks(restartRunnable)
+        runCatching { externalSynthesizer?.stop() }
+        runCatching { tts?.stop() }
+        LyraVoiceManager.abandonSpeechFocus(appContext)
+        mainHandler.post {
+            onSpeakingDone()
+            if (isContinuousMode) scheduleRestartIfContinuous(delayMs)
+        }
+    }
+
     /** #12 STOP_ALL kill-switch: immediately halts TTS playback and mic recognition. */
     fun stopAll() {
         speakSeq.incrementAndGet()

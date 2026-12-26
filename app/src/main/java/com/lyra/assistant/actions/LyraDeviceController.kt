@@ -1,24 +1,44 @@
 package com.lyra.assistant.actions
 
+import android.app.ActivityManager
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
 import android.media.AudioManager
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
+import android.os.BatteryManager
 import android.os.Build
 import android.provider.AlarmClock
 import android.provider.MediaStore
+import android.provider.Settings
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 
 /**
  * Lightweight local-first device controller (zero extra dependencies, 4GB RAM friendly).
- * Handles quick, safe Android actions directly before calling Gemini/LLM.
+ * Handles quick, safe Android actions directly offline before calling Gemini/LLM.
  */
 object LyraDeviceController {
 
+    const val OFFLINE_FALLBACK_MESSAGE =
+        "Abhi internet nahi hai, par main torch, alarm, battery ya app open kar sakti hoon."
+
     @Volatile
     private var torchOn: Boolean = false
+
+    /** Checks active internet connectivity cheaply without making a network request. */
+    fun isOnline(context: Context): Boolean = runCatching {
+        val cm = context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            ?: return false
+        val net = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(net) ?: return false
+        caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+    }.getOrDefault(false)
 
     private val APP_PACKAGE_ALIASES = mapOf(
         "youtube" to listOf("com.google.android.youtube"),
@@ -53,11 +73,11 @@ object LyraDeviceController {
         "script", "video", "song", "music", "error", "bug", "code", "coding",
         "draft", "message", "msg", "settings", "wifi", "wi-fi", "bluetooth",
         "screenshot", "notification", "recent", "quick settings", "accessibility",
-        "alarm", "timer", "torch", "flashlight", "volume", "screen"
+        "alarm", "timer", "torch", "flashlight", "volume", "screen", "clipboard"
     )
 
     /**
-     * Tries to execute a safe local Android action.
+     * Tries to execute a safe local Android action or offline query.
      * Returns a short Hinglish confirmation string if handled, or null to continue routing.
      */
     fun tryExecute(context: Context, rawText: String): String? {
@@ -65,25 +85,39 @@ object LyraDeviceController {
         if (text.isEmpty()) return null
         val lower = text.lowercase(Locale.ROOT)
 
-        // 1. Torch / Flashlight
+        // 0. Clipboard Helper (#37)
+        if (lower.contains("clipboard") || lower.contains("copied text") || lower.contains("copy text dekho")) {
+            return LyraUtilityHooks.readClipboardPreview(context)
+        }
+
+        // 1. Offline Time & Date (#16 / #18)
+        handleTimeOrDate(lower)?.let { return it }
+
+        // 2. Offline Battery, CPU & RAM status (#5)
+        handleSystemStatus(context, lower)?.let { return it }
+
+        // 3. Torch / Flashlight (#46)
         if (isTorchCommand(lower)) {
             return toggleTorch(context, lower)
         }
 
-        // 2. Volume Control
+        // 4. Silent / Vibrate / Ring mode toggle (#46)
+        handleRingerMode(context, lower)?.let { return it }
+
+        // 5. Volume Control
         handleVolume(context, lower)?.let { return it }
 
-        // 3. Alarm
+        // 6. Alarm
         if (lower.contains("alarm") && !lower.contains("open alarm") && !lower.contains("alarm kholo")) {
             handleAlarm(context, lower)?.let { return it }
         }
 
-        // 4. Timer
+        // 7. Timer
         if (lower.contains("timer")) {
             handleTimer(context, lower)?.let { return it }
         }
 
-        // 5. WhatsApp Draft (never auto-sends — opens pre-filled chat/draft safely)
+        // 8. WhatsApp Draft (never auto-sends — opens pre-filled chat/draft safely)
         if (lower.contains("whatsapp") && (
                 lower.contains("draft") || lower.contains("message") ||
                     lower.contains("msg") || lower.contains("bhej") ||
@@ -93,7 +127,7 @@ object LyraDeviceController {
             return openWhatsAppDraft(context, text)
         }
 
-        // 6. Open Apps (only pure app-open commands; play/search stays in PhoneActions/AI)
+        // 9. Open Apps (only pure app-open commands; play/search stays in PhoneActions/AI)
         extractAppQuery(text, lower)?.let { query ->
             if (NON_APP_WORDS.none { query.lowercase(Locale.ROOT).contains(it) }) {
                 openApp(context, query)?.let { return it }
@@ -101,6 +135,95 @@ object LyraDeviceController {
         }
 
         return null
+    }
+
+    private fun handleTimeOrDate(lower: String): String? {
+        val asksTime = lower.contains("time kya") || lower.contains("what time") ||
+            lower.contains("time batao") || lower.contains("kitne baje") ||
+            lower == "time" || lower.contains("current time")
+        val asksDate = lower.contains("date kya") || lower.contains("aaj ki date") ||
+            lower.contains("aaj date") || lower.contains("what date") ||
+            lower.contains("today's date") || lower.contains("today date") ||
+            lower == "date" || lower.contains("din kaunsa") || lower.contains("aaj kaunsa din")
+        return when {
+            asksTime && asksDate -> {
+                val now = Date()
+                val t = SimpleDateFormat("hh:mm a", Locale.ENGLISH).format(now)
+                val d = SimpleDateFormat("EEE, dd MMM yyyy", Locale.ENGLISH).format(now)
+                "Abhi $t hain, aur aaj $d hai."
+            }
+            asksTime -> {
+                val t = SimpleDateFormat("hh:mm a", Locale.ENGLISH).format(Date())
+                "Abhi $t hue hain."
+            }
+            asksDate -> {
+                val d = SimpleDateFormat("EEEE, dd MMMM yyyy", Locale.ENGLISH).format(Date())
+                "Aaj $d hai."
+            }
+            else -> null
+        }
+    }
+
+    private fun handleSystemStatus(context: Context, lower: String): String? {
+        val asksBattery = lower.contains("battery") || lower.contains("charge kitna")
+        val asksRam = Regex("""\bram\b""").containsMatchIn(lower) || lower.contains("memory free")
+        val asksCpu = Regex("""\bcpu\b""").containsMatchIn(lower) || lower.contains("processor")
+        if (!asksBattery && !asksRam && !asksCpu) return null
+
+        val parts = mutableListOf<String>()
+        if (asksBattery || (!asksRam && !asksCpu)) {
+            val batIntent = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+            val level = batIntent?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
+            val scale = batIntent?.getIntExtra(BatteryManager.EXTRA_SCALE, 100) ?: 100
+            val status = batIntent?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) ?: -1
+            val charging = status == BatteryManager.BATTERY_STATUS_CHARGING || status == BatteryManager.BATTERY_STATUS_FULL
+            val pct = if (level >= 0 && scale > 0) (level * 100) / scale else -1
+            parts.add(
+                if (pct >= 0) "Battery $pct%${if (charging) " (charging)" else ""} hai"
+                else "Battery read nahi ho paayi"
+            )
+        }
+        if (asksRam) {
+            val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+            if (am != null) {
+                val mi = ActivityManager.MemoryInfo()
+                am.getMemoryInfo(mi)
+                val freeMb = mi.availMem / (1024L * 1024L)
+                val totalMb = mi.totalMem / (1024L * 1024L)
+                parts.add("RAM $freeMb MB free / $totalMb MB total")
+            }
+        }
+        if (asksCpu) {
+            val cores = Runtime.getRuntime().availableProcessors()
+            parts.add("CPU $cores cores active")
+        }
+        return parts.joinToString(", ") + "."
+    }
+
+    private fun handleRingerMode(context: Context, lower: String): String? {
+        val target = when {
+            lower.contains("vibrate mode") || lower == "vibrate" || lower.contains("vibrate pe") ->
+                AudioManager.RINGER_MODE_VIBRATE to "Vibrate mode ON kar diya!"
+            lower.contains("ring mode") || lower.contains("normal mode") || lower.contains("sound on") ||
+                lower.contains("ringer on") || lower.contains("silent off") ->
+                AudioManager.RINGER_MODE_NORMAL to "Normal ring mode ON kar diya!"
+            lower.contains("silent mode") || lower == "silent" || lower.contains("silent kar") ->
+                AudioManager.RINGER_MODE_SILENT to "Silent mode ON kar diya!"
+            else -> return null
+        }
+        val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+            ?: return "Ringer control available nahi hai."
+        return runCatching {
+            am.ringerMode = target.first
+            target.second
+        }.getOrElse {
+            runCatching {
+                context.startActivity(
+                    Intent(Settings.ACTION_SOUND_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                )
+            }
+            "Silent/DND access ke liye Sound settings khol di hain."
+        }
     }
 
     private fun isTorchCommand(lower: String): Boolean {

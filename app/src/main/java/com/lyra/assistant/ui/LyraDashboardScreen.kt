@@ -558,7 +558,13 @@ fun LyraDashboardScreen(
                 }
             }
 
-            QuickActionRow(onGaane = onGaaneClick, onPadhai = onPadhaiClick, onJournal = onJournalClick, onCreator = { showCreator = true })
+            QuickActionRow(
+                onGaane = onGaaneClick,
+                onPadhai = onPadhaiClick,
+                onJournal = onJournalClick,
+                onCreator = { showCreator = true },
+                onClipboard = { vm.checkClipboard() }
+            )
             Spacer(Modifier.height(10.dp))
             InfoCardRow(
                 now = now,
@@ -1156,7 +1162,8 @@ private fun QuickActionRow(
     onGaane: () -> Unit,
     onPadhai: () -> Unit,
     onJournal: () -> Unit,
-    onCreator: () -> Unit = {}
+    onCreator: () -> Unit = {},
+    onClipboard: () -> Unit = {}
 ) {
     Row(
         modifier = Modifier
@@ -1168,6 +1175,7 @@ private fun QuickActionRow(
         PillButton(Icons.Filled.MenuBook, "Padhai", Color(0xFF4ADE80), onPadhai)
         PillButton(Icons.Filled.Edit, "Journal", Color(0xFFF5A623), onJournal)
         PillButton(Icons.Filled.VideoLibrary, "Creator", Color(0xFFFF4F6D), onCreator)
+        PillButton(Icons.Filled.ContentPaste, "Clipboard", LyraCyan, onClipboard)
     }
 }
 

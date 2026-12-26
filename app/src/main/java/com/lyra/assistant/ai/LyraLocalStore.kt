@@ -458,7 +458,7 @@ class LyraLocalStore(context: Context) {
         private const val KEY_CREATOR_DRAFTS = "creator_drafts_json"
 
         private val MEMORY_PATTERNS = listOf(
-            Regex("""(?i)\b(?:yaad\s+rakhna|yaad\s+rakho|yaad\s+karo|remember\s+that|remember)\s*[:,-]?\s*(.+)""")
+            Regex("""(?i)\b(?:yaad\s+rakhna|yaad\s+rakho|yaad\s+karo|remember\s+that|remember|save\s+this\s+memory|save\s+memory)\s*[:,-]?\s*(.+)""")
         )
 
         /** Detects "yaad rakhna ..." / "remember ..." requests and returns the extracted fact. */

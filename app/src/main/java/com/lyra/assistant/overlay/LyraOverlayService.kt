@@ -24,6 +24,8 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import com.lyra.assistant.actions.CommandRouter
+import com.lyra.assistant.actions.LyraDeviceController
+import com.lyra.assistant.actions.LyraUtilityHooks
 import com.lyra.assistant.actions.PhoneActions
 import android.speech.SpeechRecognizer
 import android.speech.RecognizerIntent
@@ -45,6 +47,7 @@ import com.lyra.assistant.ai.GeminiLiveClient
 import com.lyra.assistant.ai.LyraBrain
 import com.lyra.assistant.ai.LyraEmotion
 import com.lyra.assistant.ai.LyraLocalStore
+import com.lyra.assistant.ai.LyraMemoryStore
 import com.lyra.assistant.ai.VoiceManager
 import com.lyra.assistant.automation.LyraToolExecutor
 import com.lyra.assistant.ui.LyraOverlayBus
@@ -741,7 +744,33 @@ class LyraOverlayService : Service() {
                         }
                         !moved -> {
                             val live = liveClient
-                            if (live != null && live.isConnected()) {
+                            val currentlySpeaking = overlayTtsSpeaking ||
+                                LyraOverlayBus.state.value == LyraState.SPEAKING ||
+                                LyraOverlayBus.isAudioPlaying.value
+                            if (isLiveModeActive && currentlySpeaking) {
+                                // Tap-to-Interrupt (Barge-In): halt TTS/audio immediately & jump to Listening after ~250ms
+                                pendingSpeakRunnable?.let { mainHandler.removeCallbacks(it) }
+                                pendingSpeakRunnable = null
+                                mainHandler.removeCallbacks(restartListenRunnable)
+                                overlayTtsSpeaking = false
+                                LyraOverlayBus.isAudioPlaying.value = false
+                                lastCallbackText = ""
+                                lastCallbackMs = 0L
+                                com.lyra.assistant.ai.LyraVoiceManager.abandonSpeechFocus(applicationContext)
+                                if (live != null && live.isConnected()) {
+                                    live.bargeIn()
+                                    LyraOverlayBus.state.value = LyraState.IDLE
+                                    mainHandler.postDelayed({
+                                        if (isLiveModeActive && live.isConnected() && !LyraOverlayBus.muted.value) {
+                                            LyraOverlayBus.state.value = LyraState.LISTENING
+                                        }
+                                    }, 250L)
+                                } else {
+                                    runCatching { overlayVoice?.stopSpeaking() }
+                                    LyraOverlayBus.state.value = LyraState.IDLE
+                                    scheduleListeningRestart(250L)
+                                }
+                            } else if (live != null && live.isConnected()) {
                                 val nextMute = !LyraOverlayBus.muted.value
                                 LyraOverlayBus.muted.value = nextMute
                                 Toast.makeText(
@@ -749,7 +778,7 @@ class LyraOverlayService : Service() {
                                     if (nextMute) "Live mic muted (tap to unmute)" else "Live mic active",
                                     Toast.LENGTH_SHORT
                                 ).show()
-                            } else if (isLiveModeActive || overlayTtsSpeaking) {
+                            } else if (isLiveModeActive) {
                                 stopLiveModeAndSpeech()
                                 Toast.makeText(this, "Live Mode paused (tap to resume)", Toast.LENGTH_SHORT).show()
                             } else {
@@ -937,7 +966,7 @@ class LyraOverlayService : Service() {
         val tools = toolExecutor ?: return null
         if (overlayBrain == null || lastBrainKey != key) {
             lastBrainKey = key
-            val store = LyraLocalStore(applicationContext)
+            val memoryStore = LyraMemoryStore(applicationContext)
             overlayBrain = LyraBrain(
                 client = GeminiClient(key),
                 tools = tools,
@@ -945,14 +974,13 @@ class LyraOverlayService : Service() {
                     val focusMode = LyraOverlayBus.focusMode.value
                     val personality = LyraOverlayBus.personality.value
                     val mood = LyraOverlayBus.mood.value
-                    val memories = store.loadMemories().take(15)
+                    val memoryBlock = memoryStore.buildPromptBlock(LyraMemoryStore.DEFAULT_PROMPT_LIMIT)
                     buildString {
                         appendLine(focusMode.promptInstruction)
                         appendLine("Active personality: ${personality.displayName}. ${personality.promptInstruction}")
                         appendLine("User current mood: ${mood.label} (${mood.subtitle}). ${mood.toneHint}")
-                        if (memories.isNotEmpty()) {
-                            appendLine("Saved memories (Yaadein):")
-                            memories.forEach { appendLine("- ${it.text}") }
+                        if (memoryBlock.isNotEmpty()) {
+                            appendLine(memoryBlock)
                         }
                     }
                 }
@@ -1021,21 +1049,84 @@ class LyraOverlayService : Service() {
             return
         }
 
-        // 0. Check "yaad rakhna ..." / "remember ..." shortcut
-        val memoryFact = LyraLocalStore.extractMemoryCommand(spoken)
+        // 0. Check "yaad rakhna ..." / "remember that ..." / "save this memory ..." shortcut
+        val memoryFact = LyraMemoryStore.extractMemoryCommand(spoken)
         if (memoryFact != null) {
-            LyraLocalStore(applicationContext).addMemory(memoryFact)
-            val ack = "Yaad rakh liya: $memoryFact"
+            LyraMemoryStore(applicationContext).add(memoryFact)
+            val ack = "Theek hai, yaad rakh liya: $memoryFact"
             Toast.makeText(this@LyraOverlayService, ack, Toast.LENGTH_SHORT).show()
             speakFromOverlay(ack, LyraEmotion.HAPPY)
             return
         }
 
-        // 1. Local-first routing (0 ms AI latency): CapabilityRegistry + PhoneActions
+        // 0.5 Lightweight utility hooks (#39, #44, #51, #69)
+        val lowerSpoken = spoken.lowercase()
+        val isBuildStatus = lowerSpoken.contains("build status") || lowerSpoken.contains("github build") ||
+            lowerSpoken.contains("ci status") || lowerSpoken.contains("actions status")
+        val isConfirmDelete = lowerSpoken.contains("confirm delete duplicates") ||
+            lowerSpoken.contains("approve cleanup") || lowerSpoken.contains("delete duplicates confirm")
+        val isScanDownloads = lowerSpoken.contains("scan downloads") || lowerSpoken.contains("check duplicates") ||
+            lowerSpoken.contains("duplicate files") || lowerSpoken.contains("temp files")
+        val isSortDownloads = lowerSpoken.contains("sort downloads") || lowerSpoken.contains("organize downloads")
+        val isSha256 = lowerSpoken.contains("sha256") || lowerSpoken.contains("sha-256") || lowerSpoken.contains("checksum")
+        if (isBuildStatus || isConfirmDelete || isScanDownloads || isSortDownloads || isSha256) {
+            LyraOverlayBus.state.value = LyraState.THINKING
+            LyraOverlayBus.emotion.value = LyraEmotion.THINKING
+            scope.launch {
+                val (msg, speech) = when {
+                    isBuildStatus -> {
+                        val res = LyraUtilityHooks.fetchLatestBuildStatus()
+                        res to EmotionParser.stripForSpeech(res)
+                    }
+                    isConfirmDelete -> {
+                        val res = LyraUtilityHooks.confirmDeletePendingCleanup()
+                        res to res
+                    }
+                    isScanDownloads -> {
+                        val res = LyraUtilityHooks.scanDownloadsForCleanup()
+                        val sp = if (res.startsWith("[PENDING_APPROVAL]")) {
+                            "Downloads scan complete. Duplicate ya temp files mili hain. Delete karne ke liye confirm delete duplicates bolo."
+                        } else {
+                            res
+                        }
+                        res to sp
+                    }
+                    isSortDownloads -> {
+                        val res = LyraUtilityHooks.sortDownloadsFolder()
+                        res to res
+                    }
+                    else -> {
+                        val res = LyraUtilityHooks.computeLatestDownloadApkSha256()
+                        val sp = if (res.contains("SHA-256")) "APK ka SHA-256 checksum ready hai." else res
+                        res to sp
+                    }
+                }
+                Toast.makeText(this@LyraOverlayService, msg.take(140), Toast.LENGTH_LONG).show()
+                speakFromOverlay(speech.ifBlank { "Done!" }, LyraEmotion.SERIOUS)
+            }
+            return
+        }
+
+        // 1. Local-first routing (0 ms AI latency): LyraDeviceController + CapabilityRegistry + PhoneActions
         val actionResult = CommandRouter.route(this@LyraOverlayService, spoken)
         if (actionResult != null) {
             Toast.makeText(this@LyraOverlayService, actionResult, Toast.LENGTH_SHORT).show()
-            if (!actionResult.startsWith("Stopped all")) speakFromOverlay(actionResult, LyraEmotion.HAPPY)
+            if (!actionResult.startsWith("Stopped all")) {
+                val spokenResult = if (actionResult.startsWith("Clipboard preview:")) {
+                    "Clipboard mein text mil gaya. Isse summarize karoon, code error fix karoon, ya simple Hinglish mein explain karoon?"
+                } else {
+                    actionResult
+                }
+                speakFromOverlay(spokenResult, LyraEmotion.HAPPY)
+            }
+            return
+        }
+
+        // 1.5 Offline fallback before calling Gemini / YouTubeAgentRouter
+        if (!LyraDeviceController.isOnline(applicationContext)) {
+            val offlineMsg = LyraDeviceController.OFFLINE_FALLBACK_MESSAGE
+            Toast.makeText(this@LyraOverlayService, offlineMsg, Toast.LENGTH_SHORT).show()
+            speakFromOverlay(offlineMsg, LyraEmotion.CARING)
             return
         }
 

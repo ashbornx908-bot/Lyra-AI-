@@ -9,6 +9,8 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.lyra.assistant.ElevenLabsSynthesizer
 import com.lyra.assistant.actions.CommandRouter
+import com.lyra.assistant.actions.LyraDeviceController
+import com.lyra.assistant.actions.LyraUtilityHooks
 import com.lyra.assistant.actions.ScreenAgent
 import com.lyra.assistant.ai.AajTask
 import com.lyra.assistant.ai.ApiKeyStore
@@ -21,6 +23,7 @@ import com.lyra.assistant.ai.JournalEntry
 import com.lyra.assistant.ai.LyraBrain
 import com.lyra.assistant.ai.LyraEmotion
 import com.lyra.assistant.ai.LyraLocalStore
+import com.lyra.assistant.ai.LyraMemoryStore
 import com.lyra.assistant.ai.LyraPersonality
 import com.lyra.assistant.ai.LyraWeatherClient
 import com.lyra.assistant.ai.MemoryItem
@@ -750,14 +753,13 @@ Reply ONLY as a JSON array with objects: [{"q":"short question","options":["A","
                 val fm = _focusMode.value
                 val p = _personality.value
                 val m = _mood.value
-                val mems = _memories.value.take(15)
+                val memoryBlock = LyraMemoryStore(appContext).buildPromptBlock(LyraMemoryStore.DEFAULT_PROMPT_LIMIT)
                 buildString {
                     appendLine(fm.promptInstruction)
                     appendLine("Active personality: ${p.displayName}. ${p.promptInstruction}")
                     appendLine("User current mood: ${m.label} (${m.subtitle}). ${m.toneHint}")
-                    if (mems.isNotEmpty()) {
-                        appendLine("Saved user facts (Yaadein):")
-                        mems.forEach { appendLine("- ${it.text}") }
+                    if (memoryBlock.isNotEmpty()) {
+                        appendLine(memoryBlock)
                     }
                 }
             }
@@ -768,18 +770,132 @@ Reply ONLY as a JSON array with objects: [{"q":"short question","options":["A","
             }
         }
 
+    fun checkClipboard() {
+        val result = LyraUtilityHooks.readClipboardPreview(appContext)
+        _activeReplyAgent.value = null
+        _lastReply.value = result
+        val spoken = if (result.startsWith("Clipboard preview:")) {
+            "Clipboard mein text mil gaya. Isse summarize karoon, code error fix karoon, ya simple Hinglish mein explain karoon?"
+        } else {
+            result
+        }
+        setEmotion(LyraEmotion.HAPPY)
+        if (LyraOverlayBus.stealthMode.value) {
+            setState(LyraState.IDLE)
+        } else {
+            voice.speak(spoken, LyraEmotion.HAPPY)
+        }
+    }
+
+    fun checkLatestBuildStatus() {
+        _activeReplyAgent.value = null
+        setState(LyraState.THINKING)
+        setEmotion(LyraEmotion.THINKING)
+        viewModelScope.launch {
+            val result = LyraUtilityHooks.fetchLatestBuildStatus()
+            _lastReply.value = result
+            val spoken = EmotionParser.stripForSpeech(result)
+            val replyEmotion = if (result.startsWith("✅")) LyraEmotion.HAPPY else LyraEmotion.SERIOUS
+            setEmotion(replyEmotion)
+            if (LyraOverlayBus.stealthMode.value) {
+                setState(LyraState.IDLE)
+            } else {
+                voice.speak(spoken.ifBlank { "Build status screen par hai." }, replyEmotion)
+            }
+        }
+    }
+
+    fun computeFileSha256(uri: Uri) {
+        _activeReplyAgent.value = null
+        setState(LyraState.THINKING)
+        setEmotion(LyraEmotion.THINKING)
+        viewModelScope.launch {
+            val result = LyraUtilityHooks.computeSha256(appContext, uri)
+            _lastReply.value = result
+            setEmotion(LyraEmotion.SERIOUS)
+            if (LyraOverlayBus.stealthMode.value) {
+                setState(LyraState.IDLE)
+            } else {
+                voice.speak("SHA-256 checksum ready hai, screen par dekh lo.", LyraEmotion.SERIOUS)
+            }
+        }
+    }
+
+    private fun tryHandleUtilityCommand(text: String): Boolean {
+        val lower = text.lowercase()
+        val isBuildStatus = lower.contains("build status") || lower.contains("github build") ||
+            lower.contains("ci status") || lower.contains("actions status")
+        val isConfirmDelete = lower.contains("confirm delete duplicates") ||
+            lower.contains("approve cleanup") || lower.contains("delete duplicates confirm")
+        val isScanDownloads = lower.contains("scan downloads") || lower.contains("check duplicates") ||
+            lower.contains("duplicate files") || lower.contains("temp files")
+        val isSortDownloads = lower.contains("sort downloads") || lower.contains("organize downloads")
+        val isSha256 = lower.contains("sha256") || lower.contains("sha-256") || lower.contains("checksum")
+        if (!isBuildStatus && !isConfirmDelete && !isScanDownloads && !isSortDownloads && !isSha256) {
+            return false
+        }
+        _activeReplyAgent.value = null
+        if (isBuildStatus) {
+            checkLatestBuildStatus()
+            return true
+        }
+        setState(LyraState.THINKING)
+        setEmotion(LyraEmotion.THINKING)
+        viewModelScope.launch {
+            val (result, spokenSummary) = when {
+                isConfirmDelete -> {
+                    val msg = LyraUtilityHooks.confirmDeletePendingCleanup()
+                    msg to msg
+                }
+                isScanDownloads -> {
+                    val msg = LyraUtilityHooks.scanDownloadsForCleanup()
+                    val speech = if (msg.startsWith("[PENDING_APPROVAL]")) {
+                        "Downloads scan complete. Duplicate ya temp files mil gayi hain. Delete karne se pehle approve karo aur bolo confirm delete duplicates."
+                    } else {
+                        msg
+                    }
+                    msg to speech
+                }
+                isSortDownloads -> {
+                    val msg = LyraUtilityHooks.sortDownloadsFolder()
+                    msg to msg
+                }
+                else -> {
+                    val msg = LyraUtilityHooks.computeLatestDownloadApkSha256()
+                    val speech = if (msg.contains("SHA-256")) "APK ka SHA-256 checksum screen par aa gaya hai." else msg
+                    msg to speech
+                }
+            }
+            // Assign raw result directly so [PENDING_APPROVAL] stays visible in chat
+            _lastReply.value = result
+            val cleanSpoken = EmotionParser.stripForSpeech(spokenSummary)
+            setEmotion(LyraEmotion.SERIOUS)
+            if (LyraOverlayBus.stealthMode.value) {
+                setState(LyraState.IDLE)
+            } else {
+                voice.speak(cleanSpoken.ifBlank { "Done, screen par dekh lo." }, LyraEmotion.SERIOUS)
+            }
+        }
+        return true
+    }
+
     private fun handleUserText(text: String) {
         if (text.isBlank()) {
             setState(LyraState.IDLE)
             return
         }
 
-        // Smart Memory shortcut: "yaad rakhna ..." / "remember ..."
-        val memoryFact = LyraLocalStore.extractMemoryCommand(text)
+        // Smart Memory shortcut: "yaad rakhna ..." / "remember that ..." / "save this memory ..."
+        val memoryFact = LyraMemoryStore.extractMemoryCommand(text)
         if (memoryFact != null) {
             _activeReplyAgent.value = null
             addMemory(memoryFact)
-            speakAlert("Yaad rakh liya: $memoryFact", LyraEmotion.HAPPY)
+            speakAlert("Theek hai, yaad rakh liya: $memoryFact", LyraEmotion.HAPPY)
+            return
+        }
+
+        // Lightweight utility hooks (#39, #44, #51, #69)
+        if (tryHandleUtilityCommand(text)) {
             return
         }
 
@@ -794,8 +910,26 @@ Reply ONLY as a JSON array with objects: [{"q":"short question","options":["A","
                 return
             }
             setEmotion(LyraEmotion.HAPPY)
+            val spoken = if (parsed.cleanText.startsWith("Clipboard preview:")) {
+                "Clipboard mein text mil gaya. Isse summarize karoon, code error fix karoon, ya simple Hinglish mein explain karoon?"
+            } else {
+                parsed.cleanText
+            }
             // Wait for VoiceManager.onSpeakingStart before entering SPEAKING / lyra_explaining
-            voice.speak(parsed.cleanText, LyraEmotion.HAPPY)
+            voice.speak(spoken, LyraEmotion.HAPPY)
+            return
+        }
+
+        // Offline fallback before calling Gemini / YouTubeAgentRouter
+        if (!LyraDeviceController.isOnline(appContext)) {
+            _activeReplyAgent.value = null
+            _lastReply.value = LyraDeviceController.OFFLINE_FALLBACK_MESSAGE
+            setEmotion(LyraEmotion.CARING)
+            if (LyraOverlayBus.stealthMode.value) {
+                setState(LyraState.IDLE)
+            } else {
+                voice.speak(LyraDeviceController.OFFLINE_FALLBACK_MESSAGE, LyraEmotion.CARING)
+            }
             return
         }
 

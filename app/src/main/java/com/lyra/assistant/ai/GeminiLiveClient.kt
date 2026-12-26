@@ -484,6 +484,16 @@ class GeminiLiveClient(
         }
     }
 
+    /** Public tap-to-interrupt hook: flushes AudioTrack immediately and resumes LISTENING. */
+    fun bargeIn() {
+        interruptPlayback()
+        captionBuilder.setLength(0)
+        turnEmotionLocked.set(false)
+        if (setupDone.get()) {
+            onState(LyraState.LISTENING)
+        }
+    }
+
     private fun interruptPlayback() {
         playingAudio.set(false)
         synchronized(trackLock) {
