@@ -313,9 +313,9 @@ class LyraOverlayService : Service() {
                     LyraOverlayBus.isAudioPlaying.value = false
                     lastTtsDoneMs = System.currentTimeMillis()
                     if (isLiveModeActive && !LyraOverlayBus.muted.value && !LyraOverlayBus.appMicActive.value && liveClient?.isConnected() != true) {
-                        // Automatically restart listening after ~400ms inside TTS onDone
+                        // Automatically restart listening after ~500ms inside TTS onDone
                         LyraOverlayBus.state.value = LyraState.IDLE
-                        scheduleListeningRestart(400L)
+                        scheduleListeningRestart(500L)
                     } else {
                         if (!LyraOverlayBus.appMicActive.value) {
                             LyraOverlayBus.state.value = LyraState.IDLE
@@ -328,6 +328,7 @@ class LyraOverlayService : Service() {
             },
             moodProvider = { LyraOverlayBus.mood.value }
         )
+        com.lyra.assistant.voice.LyraWakeWordService.pause(applicationContext)
         LyraOverlayBus.running.value = true
         setLiveMode(true)
         visionHelper = LiveVisionHelper(applicationContext) { jpeg ->
@@ -508,6 +509,9 @@ class LyraOverlayService : Service() {
         LyraOverlayBus.isAudioPlaying.value = false
         LyraOverlayBus.visionMode.value = "OFF"
         LyraOverlayBus.caption.value = ""
+        if (!LyraOverlayBus.appMicActive.value) {
+            com.lyra.assistant.voice.LyraWakeWordService.resume(applicationContext)
+        }
         super.onDestroy()
     }
 
@@ -638,6 +642,7 @@ class LyraOverlayService : Service() {
     }
 
     private fun startLiveOrFallback() {
+        com.lyra.assistant.voice.LyraWakeWordService.pause(applicationContext)
         val key = keyStore?.getKey()
         val tools = toolExecutor
         val hasMic = ContextCompat.checkSelfPermission(
@@ -645,12 +650,23 @@ class LyraOverlayService : Service() {
             Manifest.permission.RECORD_AUDIO
         ) == PackageManager.PERMISSION_GRANTED
         if (!key.isNullOrBlank() && tools != null && hasMic) {
-            stopContinuousListening()
+            pauseListening(destroyRecognizer = true)
             runCatching { liveClient?.release() }
             val client = GeminiLiveClient(
                 apiKey = key,
                 tools = tools,
-                onState = { st -> scope.launch { LyraOverlayBus.state.value = st } },
+                onState = { st ->
+                    scope.launch {
+                        val speaking = st == LyraState.SPEAKING
+                        LyraOverlayBus.isAudioPlaying.value = speaking
+                        if (speaking) {
+                            com.lyra.assistant.ai.LyraVoiceManager.requestSpeechFocus(applicationContext)
+                        } else {
+                            com.lyra.assistant.ai.LyraVoiceManager.abandonSpeechFocus(applicationContext)
+                        }
+                        LyraOverlayBus.state.value = st
+                    }
+                },
                 onCaption = { text ->
                     val clean = EmotionParser.stripAllTags(text)
                     scope.launch { LyraOverlayBus.caption.value = clean }
@@ -658,12 +674,18 @@ class LyraOverlayService : Service() {
                 onConnectionChanged = { ok ->
                     scope.launch {
                         LyraOverlayBus.liveConnected.value = ok
+                        if (!ok) {
+                            LyraOverlayBus.isAudioPlaying.value = false
+                            com.lyra.assistant.ai.LyraVoiceManager.abandonSpeechFocus(applicationContext)
+                        }
                         updateHud(LyraOverlayBus.state.value)
                     }
                 },
                 onFallbackNeeded = { reason ->
                     scope.launch {
                         LyraOverlayBus.liveConnected.value = false
+                        LyraOverlayBus.isAudioPlaying.value = false
+                        com.lyra.assistant.ai.LyraVoiceManager.abandonSpeechFocus(applicationContext)
                         if (LyraOverlayBus.running.value && !LyraOverlayBus.muted.value) {
                             Toast.makeText(
                                 this@LyraOverlayService,
@@ -820,10 +842,10 @@ class LyraOverlayService : Service() {
         if (LyraOverlayBus.muted.value || isOverlayBusy()) {
             return
         }
-        // Start listening immediately when Live Mode turns ON; honor a ~400ms cooldown right after TTS
+        // Start listening immediately when Live Mode turns ON; honor a ~500ms cooldown right after TTS
         val sinceTts = System.currentTimeMillis() - lastTtsDoneMs
-        if (lastTtsDoneMs > 0L && sinceTts < 400L) {
-            scheduleListeningRestart(400L - sinceTts)
+        if (lastTtsDoneMs > 0L && sinceTts < 500L) {
+            scheduleListeningRestart(500L - sinceTts)
         } else {
             runOnMain { startRecognizerSession() }
         }

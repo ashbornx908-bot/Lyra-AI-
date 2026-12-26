@@ -34,27 +34,27 @@ class LyraBrain(
     private val onToolRunning: (Boolean) -> Unit
 ) {
     private val history = mutableListOf<JSONObject>()
+    private val isRequestInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
     @Volatile
-    private var isRequestInFlight = false
-    @Volatile
-    private var lastSentUserText = ""
+    private var lastSentUserKey = ""
     @Volatile
     private var lastSentUserMs = 0L
 
     /** True while a Gemini request initiated by this brain instance is still in flight. */
-    fun isBusy(): Boolean = isRequestInFlight
+    fun isBusy(): Boolean = isRequestInFlight.get()
 
     suspend fun reply(userText: String): String {
         val normalized = userText.trim()
         if (normalized.isEmpty()) return ""
+        val compareKey = normalized.lowercase().replace(Regex("""[^\p{L}\p{N}\s]"""), "").replace(Regex("""\s+"""), " ").trim()
         val now = System.currentTimeMillis()
-        // Drop overlapping requests or identical text arriving before completion / within 3000ms.
-        if (isRequestInFlight) return ""
-        if (normalized.equals(lastSentUserText, ignoreCase = true) && now - lastSentUserMs < 3_000L) {
+        // Atomically drop overlapping calls so two coroutines can never append duplicate user turns.
+        if (!isRequestInFlight.compareAndSet(false, true)) return ""
+        if (compareKey.isNotEmpty() && compareKey == lastSentUserKey && now - lastSentUserMs < 3_000L) {
+            isRequestInFlight.set(false)
             return ""
         }
-        isRequestInFlight = true
-        lastSentUserText = normalized
+        lastSentUserKey = compareKey
         lastSentUserMs = now
         val mark = history.size
         history.add(textContent("user", normalized))
@@ -76,11 +76,11 @@ class LyraBrain(
             return "Ye kaam abhi complete nahi ho paaya, phir se try karo."
         } catch (e: Exception) {
             while (history.size > mark) history.removeAt(history.lastIndex)
-            lastSentUserText = ""
+            lastSentUserKey = ""
             lastSentUserMs = 0L
             throw e
         } finally {
-            isRequestInFlight = false
+            isRequestInFlight.set(false)
         }
     }
 

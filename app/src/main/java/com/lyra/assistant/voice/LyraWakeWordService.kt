@@ -58,7 +58,12 @@ class LyraWakeWordService : Service(), RecognitionListener {
     private var lastTriggerMs = 0L
 
     private val safetyResumeRunnable = Runnable {
-        if (!destroyed && isPaused && !LyraOverlayBus.isAudioPlaying.value && !LyraOverlayBus.appMicActive.value) {
+        if (!destroyed && isPaused &&
+            !LyraOverlayBus.isAudioPlaying.value &&
+            !LyraOverlayBus.appMicActive.value &&
+            !LyraOverlayBus.running.value &&
+            !LyraOverlayBus.isLiveModeActive.value
+        ) {
             Log.d(TAG, "Safety timeout reached — resuming Vosk wake listener")
             resumeListening()
         }
@@ -185,8 +190,12 @@ class LyraWakeWordService : Service(), RecognitionListener {
     private fun resumeListening() {
         if (destroyed || !hasMicPermission(this)) return
         mainHandler.removeCallbacks(safetyResumeRunnable)
-        if (LyraOverlayBus.appMicActive.value || LyraOverlayBus.isAudioPlaying.value) {
-            // Wait until active command/speech finishes
+        if (LyraOverlayBus.appMicActive.value ||
+            LyraOverlayBus.isAudioPlaying.value ||
+            LyraOverlayBus.running.value ||
+            LyraOverlayBus.isLiveModeActive.value
+        ) {
+            // Wait until active command/speech/Live Orb finishes
             mainHandler.postDelayed(safetyResumeRunnable, 2_000L)
             return
         }

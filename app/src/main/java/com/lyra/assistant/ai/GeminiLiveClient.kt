@@ -6,6 +6,7 @@ import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.AudioTrack
 import android.media.MediaRecorder
+import android.media.audiofx.AcousticEchoCanceler
 import android.util.Base64
 import android.util.Log
 import com.lyra.assistant.ui.LyraState
@@ -65,7 +66,9 @@ class GeminiLiveClient(
     private var modelIndex = 0
     private var webSocket: WebSocket? = null
     private var audioRecord: AudioRecord? = null
+    private var echoCanceler: AcousticEchoCanceler? = null
     private var audioTrack: AudioTrack? = null
+    private val trackLock = Any()
     private var recordJob: Job? = null
     private var idleJob: Job? = null
 
@@ -367,23 +370,48 @@ class GeminiLiveClient(
             return
         }
         audioRecord = recorder
+        if (AcousticEchoCanceler.isAvailable()) {
+            echoCanceler = runCatching {
+                AcousticEchoCanceler.create(recorder.audioSessionId)?.apply { enabled = true }
+            }.getOrNull()
+        }
         recorder.startRecording()
 
         recordJob = scope.launch {
             val buf = ByteArray(chunkBytes)
+            var bargeInFrames = 0
             while (isActive && setupDone.get()) {
                 val read = recorder.read(buf, 0, buf.size)
                 if (read <= 0) {
                     delay(10L)
                     continue
                 }
-                if (muted.get()) continue
-                if (hasVoiceEnergy(buf, read)) {
-                    touchActivity()
-                    // Local barge-in: stop playback immediately when user speaks loudly
-                    if (playingAudio.get()) {
-                        interruptPlayback()
-                        onState(LyraState.LISTENING)
+                if (muted.get()) {
+                    bargeInFrames = 0
+                    continue
+                }
+                val isPlaying = playingAudio.get()
+                if (isPlaying) {
+                    // Require sustained high energy across 3 consecutive frames (~90ms) so Lyra's
+                    // own speaker audio never triggers self-interruption or echoes back into Gemini.
+                    if (hasVoiceEnergy(buf, read, threshold = 5200)) {
+                        bargeInFrames += 1
+                        if (bargeInFrames >= 3) {
+                            bargeInFrames = 0
+                            touchActivity()
+                            interruptPlayback()
+                            onState(LyraState.LISTENING)
+                        } else {
+                            continue
+                        }
+                    } else {
+                        bargeInFrames = 0
+                        continue
+                    }
+                } else {
+                    bargeInFrames = 0
+                    if (hasVoiceEnergy(buf, read, threshold = 2400)) {
+                        touchActivity()
                     }
                 }
                 val chunk = if (read == buf.size) buf else buf.copyOf(read)
@@ -402,7 +430,7 @@ class GeminiLiveClient(
         }
     }
 
-    private fun hasVoiceEnergy(pcm: ByteArray, length: Int): Boolean {
+    private fun hasVoiceEnergy(pcm: ByteArray, length: Int, threshold: Int = 2400): Boolean {
         var peak = 0
         var i = 0
         while (i + 1 < length) {
@@ -412,7 +440,7 @@ class GeminiLiveClient(
             if (amp > peak) peak = amp
             i += 2
         }
-        return peak > 2400
+        return peak > threshold
     }
 
     private fun startAudioPlayback() {
@@ -440,25 +468,31 @@ class GeminiLiveClient(
         }.getOrNull() ?: return
 
         LyraVoiceManager.configureAudioTrack(track)
-        audioTrack = track
-        track.play()
+        synchronized(trackLock) {
+            audioTrack = track
+            track.play()
+        }
     }
 
     private fun playPcmChunk(pcm: ByteArray) {
-        val track = audioTrack ?: return
         if (!playingAudio.getAndSet(true)) {
             onState(LyraState.SPEAKING)
         }
-        runCatching { track.write(pcm, 0, pcm.size) }
+        synchronized(trackLock) {
+            val track = audioTrack ?: return
+            runCatching { track.write(pcm, 0, pcm.size) }
+        }
     }
 
     private fun interruptPlayback() {
         playingAudio.set(false)
-        audioTrack?.let { track ->
-            runCatching {
-                track.pause()
-                track.flush()
-                track.play()
+        synchronized(trackLock) {
+            audioTrack?.let { track ->
+                runCatching {
+                    track.pause()
+                    track.flush()
+                    track.play()
+                }
             }
         }
     }
@@ -485,6 +519,8 @@ class GeminiLiveClient(
     private fun stopAudioCapture() {
         recordJob?.cancel()
         recordJob = null
+        runCatching { echoCanceler?.release() }
+        echoCanceler = null
         runCatching { audioRecord?.stop() }
         runCatching { audioRecord?.release() }
         audioRecord = null
@@ -492,11 +528,13 @@ class GeminiLiveClient(
 
     private fun stopAudioPlayback() {
         playingAudio.set(false)
-        runCatching { audioTrack?.pause() }
-        runCatching { audioTrack?.flush() }
-        runCatching { audioTrack?.stop() }
-        runCatching { audioTrack?.release() }
-        audioTrack = null
+        synchronized(trackLock) {
+            runCatching { audioTrack?.pause() }
+            runCatching { audioTrack?.flush() }
+            runCatching { audioTrack?.stop() }
+            runCatching { audioTrack?.release() }
+            audioTrack = null
+        }
     }
 
     fun disconnect() {

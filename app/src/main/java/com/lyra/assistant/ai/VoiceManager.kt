@@ -222,7 +222,7 @@ class VoiceManager(
         LyraVoiceManager.abandonSpeechFocus(appContext)
         mainHandler.post {
             onSpeakingDone()
-            scheduleRestartIfContinuous(400L)
+            scheduleRestartIfContinuous(500L)
         }
     }
 
