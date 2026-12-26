@@ -2,6 +2,7 @@ package com.lyra.assistant.ai
 
 import android.content.Context
 import android.media.AudioAttributes
+import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.AudioTrack
 import android.media.MediaPlayer
@@ -30,6 +31,9 @@ object LyraVoiceManager {
     @Volatile
     private var sharedSynthesizer: ElevenLabsSynthesizer? = null
 
+    @Volatile
+    private var activeFocusRequest: AudioFocusRequest? = null
+
     /** Returns the single process-wide ElevenLabs synthesizer shared by bottom Mic and Live Orb. */
     fun getSharedSynthesizer(context: Context): ElevenLabsSynthesizer {
         return sharedSynthesizer ?: synchronized(this) {
@@ -50,6 +54,24 @@ object LyraVoiceManager {
         .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
         .setLegacyStreamType(AudioManager.STREAM_MUSIC)
         .build()
+
+    /** Acquires transient speech audio focus so TTS/ElevenLabs doesn't stutter against the mic stream. */
+    fun requestSpeechFocus(context: Context) {
+        val am = context.applicationContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+        val req = activeFocusRequest ?: AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+            .setAudioAttributes(speechAudioAttributes())
+            .setWillPauseWhenDucked(false)
+            .build()
+            .also { activeFocusRequest = it }
+        runCatching { am.requestAudioFocus(req) }
+    }
+
+    /** Releases transient speech audio focus cleanly after TTS playback completes or stops. */
+    fun abandonSpeechFocus(context: Context) {
+        val req = activeFocusRequest ?: return
+        val am = context.applicationContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+        runCatching { am.abandonAudioFocusRequest(req) }
+    }
 
     fun ttsParams(): Bundle = Bundle().apply {
         putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, VOLUME)

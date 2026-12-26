@@ -88,6 +88,14 @@ class LyraOverlayService : Service() {
     /** True strictly while SpeechRecognizer has an active listening session (prevents overlapping calls). */
     @Volatile
     private var isListening = false
+    /** Ensures each recognizer session delivers at most one fresh transcript to Gemini. */
+    @Volatile
+    private var sessionHandled = false
+    @Volatile
+    private var pendingTranscript = ""
+    private var lastCallbackText = ""
+    private var lastCallbackMs = 0L
+    private var pendingSpeakRunnable: Runnable? = null
     @Volatile
     private var overlayTtsSpeaking = false
     private var lastTtsDoneMs = 0L
@@ -144,6 +152,8 @@ class LyraOverlayService : Service() {
     private fun pauseListening(destroyRecognizer: Boolean = false) {
         runOnMain {
             mainHandler.removeCallbacks(restartListenRunnable)
+            sessionHandled = true
+            pendingTranscript = ""
             if (destroyRecognizer) {
                 stopRecognizerSession()
             } else {
@@ -155,10 +165,16 @@ class LyraOverlayService : Service() {
     private fun stopLiveModeAndSpeech() {
         setLiveMode(false)
         overlayTtsSpeaking = false
+        pendingTranscript = ""
+        lastCallbackText = ""
+        lastCallbackMs = 0L
+        pendingSpeakRunnable?.let { mainHandler.removeCallbacks(it) }
+        pendingSpeakRunnable = null
         listeningJob?.cancel()
         listeningJob = null
         pauseListening(destroyRecognizer = true)
         runCatching { overlayVoice?.stopAll() }
+        com.lyra.assistant.ai.LyraVoiceManager.abandonSpeechFocus(applicationContext)
         LyraOverlayBus.isAudioPlaying.value = false
         if (!LyraOverlayBus.appMicActive.value) {
             LyraOverlayBus.state.value = LyraState.IDLE
@@ -169,6 +185,8 @@ class LyraOverlayService : Service() {
         override fun onReadyForSpeech(params: Bundle?) {
             if (!overlayTtsSpeaking && isLiveModeActive) {
                 isListening = true
+                sessionHandled = false
+                pendingTranscript = ""
                 LyraOverlayBus.state.value = LyraState.LISTENING
             }
         }
@@ -234,11 +252,13 @@ class LyraOverlayService : Service() {
         }
 
         override fun onResults(results: Bundle?) {
+            // Strictly ignore duplicate or speaking-state callbacks from the recognizer itself
+            if (overlayTtsSpeaking || sessionHandled) return
+            sessionHandled = true
             isListening = false
-            // Strictly ignore mic audio while TTS is speaking to stop echo/self-triggering
-            if (overlayTtsSpeaking) return
-            val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.trim()
-            if (text.isNullOrEmpty()) {
+            val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.trim().orEmpty()
+            pendingTranscript = ""
+            if (text.isEmpty()) {
                 if (isLiveModeActive && !LyraOverlayBus.muted.value && !isOverlayBusy()) {
                     scheduleListeningRestart(400L)
                 } else {
@@ -246,7 +266,15 @@ class LyraOverlayService : Service() {
                 }
                 return
             }
-            handleRecognizedResult(results)
+            val now = System.currentTimeMillis()
+            if (text.equals(lastCallbackText, ignoreCase = true) && now - lastCallbackMs < 1200L) {
+                return
+            }
+            lastCallbackText = text
+            lastCallbackMs = now
+            // Cancel recognizer immediately BEFORE dispatching to Gemini so stale callbacks cannot double-send
+            pauseListening(destroyRecognizer = false)
+            handleRecognizedText(text)
         }
 
         override fun onPartialResults(partialResults: Bundle?) {}
@@ -279,6 +307,9 @@ class LyraOverlayService : Service() {
             onSpeakingDone = {
                 runOnMain {
                     overlayTtsSpeaking = false
+                    pendingTranscript = ""
+                    lastCallbackText = ""
+                    lastCallbackMs = 0L
                     LyraOverlayBus.isAudioPlaying.value = false
                     lastTtsDoneMs = System.currentTimeMillis()
                     if (isLiveModeActive && !LyraOverlayBus.muted.value && !LyraOverlayBus.appMicActive.value && liveClient?.isConnected() != true) {
@@ -842,11 +873,14 @@ class LyraOverlayService : Service() {
                 putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1500L)
             }
             isListening = true
+            sessionHandled = false
+            pendingTranscript = ""
             LyraOverlayBus.state.value = LyraState.LISTENING
             try {
                 active.startListening(intent)
             } catch (_: Exception) {
                 isListening = false
+                sessionHandled = true
                 stopRecognizerSession()
                 if (isLiveModeActive && !isOverlayBusy()) {
                     scheduleListeningRestart(700L)
@@ -859,19 +893,18 @@ class LyraOverlayService : Service() {
 
     private fun cancelRecognizerSession() {
         isListening = false
+        sessionHandled = true
         val current = recognizer ?: return
-        runCatching {
-            current.stopListening()
-            current.cancel()
-        }
+        // Call cancel() only (never stopListening() before cancel()) so Android 14 won't emit a stale onResults()
+        runCatching { current.cancel() }
     }
 
     private fun stopRecognizerSession() {
         isListening = false
+        sessionHandled = true
         val current = recognizer ?: return
         recognizer = null
         runCatching {
-            current.stopListening()
             current.cancel()
             current.destroy()
         }
@@ -928,30 +961,40 @@ class LyraOverlayService : Service() {
             }
             return
         }
-        // Strictly pause mic & clear pending restarts BEFORE TTS starts so Lyra never hears herself.
-        // Do NOT set isAudioPlaying / SPEAKING here — wait for onSpeakingStart callback!
+        // Strictly cancel mic & wait ~160ms before requesting speech focus / starting TTS
+        // so the mic and TTS audio streams never fight over audio focus on Android 14.
         overlayTtsSpeaking = true
+        pendingSpeakRunnable?.let { mainHandler.removeCallbacks(it) }
         pauseListening(destroyRecognizer = false)
-        overlayVoice?.speak(clean, effectiveEmotion) ?: run {
-            overlayTtsSpeaking = false
-            LyraOverlayBus.isAudioPlaying.value = false
-            lastTtsDoneMs = System.currentTimeMillis()
-            LyraOverlayBus.state.value = LyraState.IDLE
-            if (isLiveModeActive && !LyraOverlayBus.muted.value && !LyraOverlayBus.appMicActive.value) {
-                scheduleListeningRestart(400L)
+        val startSpeak = Runnable {
+            pendingSpeakRunnable = null
+            if (!overlayTtsSpeaking) return@Runnable
+            com.lyra.assistant.ai.LyraVoiceManager.requestSpeechFocus(applicationContext)
+            overlayVoice?.speak(clean, effectiveEmotion) ?: run {
+                overlayTtsSpeaking = false
+                LyraOverlayBus.isAudioPlaying.value = false
+                lastTtsDoneMs = System.currentTimeMillis()
+                com.lyra.assistant.ai.LyraVoiceManager.abandonSpeechFocus(applicationContext)
+                LyraOverlayBus.state.value = LyraState.IDLE
+                if (isLiveModeActive && !LyraOverlayBus.muted.value && !LyraOverlayBus.appMicActive.value) {
+                    scheduleListeningRestart(400L)
+                }
             }
         }
+        pendingSpeakRunnable = startSpeak
+        mainHandler.postDelayed(startSpeak, 160L)
     }
 
     /**
      * Handles voice commands directly inside the floating orb service WITHOUT bringing
      * MainActivity to the foreground, so AccessibilityService can read & tap the active app.
      */
-    private fun handleRecognizedResult(results: Bundle?) {
-        val spoken = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.trim()
-        if (spoken.isNullOrEmpty()) {
+    private fun handleRecognizedText(rawSpoken: String) {
+        val spoken = rawSpoken.trim()
+        pendingTranscript = ""
+        if (spoken.isEmpty()) {
             if (isLiveModeActive && !LyraOverlayBus.muted.value && !isOverlayBusy()) {
-                scheduleListeningRestart(500L)
+                scheduleListeningRestart(400L)
             }
             return
         }
