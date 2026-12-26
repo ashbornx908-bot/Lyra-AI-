@@ -1,0 +1,414 @@
+package com.lyra.assistant.voice
+
+import android.Manifest
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
+import android.media.AudioManager
+import android.media.ToneGenerator
+import android.os.Build
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.util.Log
+import android.widget.Toast
+import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
+import com.lyra.assistant.MainActivity
+import com.lyra.assistant.ui.LyraOverlayBus
+import org.json.JSONObject
+import org.vosk.LibVosk
+import org.vosk.LogLevel
+import org.vosk.Model
+import org.vosk.Recognizer
+import org.vosk.android.RecognitionListener
+import org.vosk.android.SpeechService
+import org.vosk.android.StorageService
+import java.util.Locale
+
+/**
+ * Lightweight offline "Hey Lyra" wake-word Foreground Service backed by Vosk.
+ * Uses a grammar-constrained recognizer (["hey lyra", "lyra", "[unk]"]) to keep
+ * CPU & RAM minimal on 4GB RAM devices.
+ *
+ * Pauses/releases the microphone immediately on wake detection so MainActivity's
+ * SpeechRecognizer can capture the user's command cleanly, and resumes automatically
+ * when [resume] is called after Lyra finishes speaking.
+ */
+class LyraWakeWordService : Service(), RecognitionListener {
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var model: Model? = null
+    private var speechService: SpeechService? = null
+    private var recognizer: Recognizer? = null
+
+    @Volatile
+    private var isPaused = false
+
+    @Volatile
+    private var destroyed = false
+
+    @Volatile
+    private var lastTriggerMs = 0L
+
+    private val safetyResumeRunnable = Runnable {
+        if (!destroyed && isPaused && !LyraOverlayBus.isAudioPlaying.value && !LyraOverlayBus.appMicActive.value) {
+            Log.d(TAG, "Safety timeout reached — resuming Vosk wake listener")
+            resumeListening()
+        }
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        if (!hasMicPermission(this)) {
+            Log.w(TAG, "RECORD_AUDIO permission missing — stopping LyraWakeWordService")
+            setEnabledPref(this, false)
+            stopSelf()
+            return
+        }
+
+        createNotificationChannel()
+        val started = runCatching {
+            val notification = buildNotification()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                startForeground(NOTIF_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
+            } else {
+                startForeground(NOTIF_ID, notification)
+            }
+        }.onFailure {
+            Log.e(TAG, "startForeground failed for LyraWakeWordService", it)
+        }.isSuccess
+
+        if (!started) {
+            setEnabledPref(this, false)
+            stopSelf()
+            return
+        }
+
+        isRunning = true
+        LyraOverlayBus.wakeWordRunning.value = true
+        setEnabledPref(this, true)
+        unpackAndStartVosk()
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            ACTION_STOP -> {
+                setEnabledPref(this, false)
+                stopSelf()
+                return START_NOT_STICKY
+            }
+            ACTION_PAUSE -> {
+                pauseListening()
+                return START_STICKY
+            }
+            ACTION_RESUME -> {
+                resumeListening()
+                return START_STICKY
+            }
+        }
+        if (model == null) {
+            unpackAndStartVosk()
+        } else if (isPaused) {
+            resumeListening()
+        }
+        return START_STICKY
+    }
+
+    private fun unpackAndStartVosk() {
+        if (destroyed) return
+        runCatching { LibVosk.setLogLevel(LogLevel.WARNINGS) }
+        StorageService.unpack(
+            this,
+            "vosk-model",
+            "model",
+            { unpackedModel ->
+                mainHandler.post {
+                    if (destroyed) {
+                        runCatching { unpackedModel.close() }
+                        return@post
+                    }
+                    model = unpackedModel
+                    Log.d(TAG, "Vosk model unpacked successfully")
+                    startVoskListening()
+                }
+            },
+            { exception ->
+                Log.e(TAG, "Failed to unpack Vosk model from assets/vosk-model", exception)
+                mainHandler.post {
+                    Toast.makeText(
+                        this,
+                        "Offline wake-word model load nahi hua",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                    setEnabledPref(this, false)
+                    stopSelf()
+                }
+            }
+        )
+    }
+
+    private fun startVoskListening() {
+        val loadedModel = model ?: return
+        if (destroyed || !hasMicPermission(this)) return
+        stopVoskAudioOnly()
+        try {
+            val rec = Recognizer(loadedModel, SAMPLE_RATE, WAKE_GRAMMAR)
+            recognizer = rec
+            val service = SpeechService(rec, SAMPLE_RATE)
+            speechService = service
+            isPaused = false
+            service.startListening(this)
+            Log.d(TAG, "Vosk wake-word listener ACTIVE (grammar=$WAKE_GRAMMAR)")
+        } catch (e: Exception) {
+            Log.e(TAG, "Could not start Vosk SpeechService", e)
+        }
+    }
+
+    private fun pauseListening() {
+        isPaused = true
+        mainHandler.removeCallbacks(safetyResumeRunnable)
+        stopVoskAudioOnly()
+        // Safety net in case the user never speaks or closes the screen after waking
+        mainHandler.postDelayed(safetyResumeRunnable, SAFETY_RESUME_DELAY_MS)
+        Log.d(TAG, "Vosk wake-word listener PAUSED")
+    }
+
+    private fun resumeListening() {
+        if (destroyed || !hasMicPermission(this)) return
+        mainHandler.removeCallbacks(safetyResumeRunnable)
+        if (LyraOverlayBus.appMicActive.value || LyraOverlayBus.isAudioPlaying.value) {
+            // Wait until active command/speech finishes
+            mainHandler.postDelayed(safetyResumeRunnable, 2_000L)
+            return
+        }
+        if (model == null) {
+            unpackAndStartVosk()
+            return
+        }
+        if (!isPaused && speechService != null) return
+        startVoskListening()
+    }
+
+    private fun stopVoskAudioOnly() {
+        val svc = speechService
+        speechService = null
+        if (svc != null) {
+            runCatching { svc.setPause(true) }
+            runCatching { svc.stop() }
+            runCatching { svc.shutdown() }
+        }
+        val rec = recognizer
+        recognizer = null
+        if (rec != null) {
+            runCatching { rec.close() }
+        }
+    }
+
+    // --- Vosk RecognitionListener callbacks ---
+    override fun onPartialResult(hypothesis: String?) {
+        if (isPaused || hypothesis.isNullOrBlank()) return
+        val text = extractField(hypothesis, "partial")
+        checkWakePhrase(text)
+    }
+
+    override fun onResult(hypothesis: String?) {
+        if (isPaused || hypothesis.isNullOrBlank()) return
+        val text = extractField(hypothesis, "text")
+        checkWakePhrase(text)
+    }
+
+    override fun onFinalResult(hypothesis: String?) {
+        if (isPaused || hypothesis.isNullOrBlank()) return
+        val text = extractField(hypothesis, "text")
+        checkWakePhrase(text)
+    }
+
+    override fun onError(exception: Exception?) {
+        Log.w(TAG, "Vosk listener error: ${exception?.message}")
+        if (!destroyed && !isPaused) {
+            mainHandler.postDelayed({
+                if (!destroyed && !isPaused) startVoskListening()
+            }, 800L)
+        }
+    }
+
+    override fun onTimeout() {
+        if (!destroyed && !isPaused) {
+            startVoskListening()
+        }
+    }
+
+    private fun extractField(json: String, field: String): String =
+        runCatching { JSONObject(json).optString(field, "").trim().lowercase(Locale.ROOT) }
+            .getOrDefault("")
+
+    private fun checkWakePhrase(heard: String) {
+        if (heard.isEmpty() || heard == "[unk]") return
+        val matched = heard == "hey lyra" || heard == "lyra" || heard.contains("hey lyra")
+        if (!matched) return
+
+        val now = System.currentTimeMillis()
+        if (now - lastTriggerMs < TRIGGER_COOLDOWN_MS) return
+        lastTriggerMs = now
+
+        Log.d(TAG, "Wake phrase detected: '$heard'")
+        mainHandler.post { handleWakeDetected() }
+    }
+
+    private fun handleWakeDetected() {
+        // 1. Immediately pause & release mic so Vosk never hears Lyra or blocks SpeechRecognizer
+        pauseListening()
+
+        // 2. Play soft acknowledgment chime on STREAM_MUSIC
+        playSoftChime()
+
+        // 3. Bring MainActivity to foreground and trigger active listening
+        val launchIntent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(EXTRA_WAKE_TRIGGER, true)
+        }
+        runCatching { startActivity(launchIntent) }
+            .onFailure { Log.w(TAG, "Could not launch MainActivity from wake word", it) }
+    }
+
+    private fun playSoftChime() {
+        runCatching {
+            val toneGen = ToneGenerator(AudioManager.STREAM_MUSIC, 65)
+            toneGen.startTone(ToneGenerator.TONE_PROP_ACK, 160)
+            mainHandler.postDelayed({ runCatching { toneGen.release() } }, 280L)
+        }
+    }
+
+    private fun createNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val channel = NotificationChannel(
+                CHANNEL_ID,
+                "Background Hey Lyra",
+                NotificationManager.IMPORTANCE_LOW
+            ).apply {
+                description = "Offline wake-word listener for Hey Lyra"
+                setShowBadge(false)
+            }
+            getSystemService(NotificationManager::class.java)?.createNotificationChannel(channel)
+        }
+    }
+
+    private fun buildNotification(): Notification {
+        val openAppIntent = PendingIntent.getActivity(
+            this,
+            201,
+            Intent(this, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            },
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        val stopIntent = PendingIntent.getService(
+            this,
+            202,
+            Intent(this, LyraWakeWordService::class.java).setAction(ACTION_STOP),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        return NotificationCompat.Builder(this, CHANNEL_ID)
+            .setContentTitle("Lyra is listening for 'Hey Lyra'")
+            .setContentText("Offline wake word active — tap to open")
+            .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+            .setOngoing(true)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setCategory(NotificationCompat.CATEGORY_SERVICE)
+            .setContentIntent(openAppIntent)
+            .addAction(0, "Stop", stopIntent)
+            .build()
+    }
+
+    override fun onDestroy() {
+        destroyed = true
+        isRunning = false
+        LyraOverlayBus.wakeWordRunning.value = false
+        mainHandler.removeCallbacksAndMessages(null)
+        stopVoskAudioOnly()
+        runCatching { model?.close() }
+        model = null
+        super.onDestroy()
+    }
+
+    companion object {
+        private const val TAG = "LyraWakeWordService"
+        private const val CHANNEL_ID = "lyra_vosk_wake_word"
+        private const val NOTIF_ID = 4102
+        private const val PREFS_NAME = "lyra_prefs"
+        private const val PREF_WAKE_ENABLED = "wake_word_enabled"
+        private const val SAMPLE_RATE = 16000.0f
+        private const val WAKE_GRAMMAR = "[\"hey lyra\", \"lyra\", \"[unk]\"]"
+        private const val TRIGGER_COOLDOWN_MS = 2_500L
+        private const val SAFETY_RESUME_DELAY_MS = 30_000L
+
+        const val ACTION_STOP = "com.lyra.assistant.wake.STOP"
+        const val ACTION_PAUSE = "com.lyra.assistant.wake.PAUSE"
+        const val ACTION_RESUME = "com.lyra.assistant.wake.RESUME"
+        const val EXTRA_WAKE_TRIGGER = "extra_wake_trigger"
+
+        @Volatile
+        var isRunning: Boolean = false
+            private set
+
+        fun hasMicPermission(context: Context): Boolean =
+            ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+                PackageManager.PERMISSION_GRANTED
+
+        fun isEnabledPref(context: Context): Boolean =
+            context.applicationContext
+                .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .getBoolean(PREF_WAKE_ENABLED, false)
+
+        fun setEnabledPref(context: Context, enabled: Boolean) {
+            context.applicationContext
+                .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean(PREF_WAKE_ENABLED, enabled)
+                .apply()
+        }
+
+        fun start(context: Context) {
+            if (!hasMicPermission(context)) return
+            setEnabledPref(context, true)
+            ContextCompat.startForegroundService(
+                context,
+                Intent(context, LyraWakeWordService::class.java)
+            )
+        }
+
+        fun stop(context: Context) {
+            setEnabledPref(context, false)
+            context.stopService(Intent(context, LyraWakeWordService::class.java))
+        }
+
+        fun pause(context: Context) {
+            if (!isRunning) return
+            runCatching {
+                context.startService(
+                    Intent(context, LyraWakeWordService::class.java).setAction(ACTION_PAUSE)
+                )
+            }
+        }
+
+        fun resume(context: Context) {
+            if (!isRunning || !isEnabledPref(context)) return
+            runCatching {
+                context.startService(
+                    Intent(context, LyraWakeWordService::class.java).setAction(ACTION_RESUME)
+                )
+            }
+        }
+    }
+}

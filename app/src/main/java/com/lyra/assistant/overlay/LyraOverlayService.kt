@@ -151,6 +151,9 @@ class LyraOverlayService : Service() {
                 if (!LyraOverlayBus.appMicActive.value) {
                     LyraOverlayBus.state.value = LyraState.IDLE
                 }
+                if (!activeListening && !LyraOverlayBus.appMicActive.value) {
+                    com.lyra.assistant.voice.LyraWakeWordService.resume(applicationContext)
+                }
             },
             moodProvider = { LyraOverlayBus.mood.value }
         )

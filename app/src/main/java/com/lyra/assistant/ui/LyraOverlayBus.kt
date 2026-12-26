@@ -12,6 +12,7 @@ object LyraOverlayBus {
     val mood = MutableStateFlow(MoodState.BADHIYA)
     val personality = MutableStateFlow(LyraPersonality.FRIENDLY_HINGLISH)
     val running = MutableStateFlow(false)
+    val wakeWordRunning = MutableStateFlow(false)
     val appMicActive = MutableStateFlow(false)
     val liveConnected = MutableStateFlow(false)
     val muted = MutableStateFlow(false)

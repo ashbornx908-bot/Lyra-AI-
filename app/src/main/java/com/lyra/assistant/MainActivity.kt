@@ -73,6 +73,10 @@ class MainActivity : ComponentActivity() {
                             lastVoiceText = spoken
                             intent.removeExtra("extra_voice_text")
                             vm.sendText(spoken)
+                        } else if (intent.getBooleanExtra(com.lyra.assistant.voice.LyraWakeWordService.EXTRA_WAKE_TRIGGER, false)) {
+                            intent.removeExtra(com.lyra.assistant.voice.LyraWakeWordService.EXTRA_WAKE_TRIGGER)
+                            showSetup = false
+                            vm.triggerWakeWordCommand()
                         }
                     }
 

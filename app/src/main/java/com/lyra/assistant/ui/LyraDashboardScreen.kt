@@ -204,17 +204,72 @@ fun LyraDashboardScreen(
     val onChatClick = { chatFocus.requestFocus() }
     val onBellClick = { openNotificationSettings(context) }
 
+    var pendingWakeStart by remember { mutableStateOf(false) }
+    val wakeWordRunning by LyraOverlayBus.wakeWordRunning.collectAsState()
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (pendingWakeStart) {
+            pendingWakeStart = false
+            val hasMic = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+            if (hasMic) {
+                com.lyra.assistant.voice.LyraWakeWordService.start(context)
+                if (!granted) {
+                    Toast.makeText(context, "Notifications off hain, par Hey Lyra active rahegi", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
+
     val micPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
         if (granted) {
-            if (pendingOrbStart) {
+            if (pendingWakeStart) {
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU &&
+                    ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                ) {
+                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                } else {
+                    pendingWakeStart = false
+                    com.lyra.assistant.voice.LyraWakeWordService.start(context)
+                }
+            } else if (pendingOrbStart) {
                 pendingOrbStart = false
                 if (Settings.canDrawOverlays(context)) LyraOverlayService.start(context)
                 else openOverlaySettings(context)
             } else onStartListening()
         } else {
             pendingOrbStart = false
+            pendingWakeStart = false
+            Toast.makeText(context, "Mic permission zaroori hai", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    val onWakeWordToggle: (Boolean) -> Unit = { enabled ->
+        if (!enabled) {
+            pendingWakeStart = false
+            com.lyra.assistant.voice.LyraWakeWordService.stop(context)
+            Toast.makeText(context, "Background Hey Lyra band ho gayi", Toast.LENGTH_SHORT).show()
+        } else {
+            val hasMic = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+            val needsNotif = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU &&
+                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+            when {
+                !hasMic -> {
+                    pendingWakeStart = true
+                    micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                }
+                needsNotif -> {
+                    pendingWakeStart = true
+                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                }
+                else -> {
+                    com.lyra.assistant.voice.LyraWakeWordService.start(context)
+                    Toast.makeText(context, "Hey Lyra offline listener ON", Toast.LENGTH_SHORT).show()
+                }
+            }
         }
     }
 
@@ -485,7 +540,26 @@ fun LyraDashboardScreen(
                 showSettings = false
             },
             onToggleOverlay = onOrbToggleClick,
-            onOpenAccessibility = { openAccessibilitySettings(ctx) }
+            onOpenAccessibility = { openAccessibilitySettings(ctx) },
+            onOpenCreator = { showSettings = false; showCreator = true },
+            wakeWordEnabled = wakeWordRunning,
+            onToggleWakeWord = onWakeWordToggle
+        )
+    }
+
+    if (showCreator) {
+        CreatorStudioDialog(
+            selectedAgent = creatorSelectedAgent,
+            output = creatorOutput,
+            lastSummary = creatorLastSummary,
+            loading = creatorLoading,
+            drafts = creatorDrafts,
+            onSelectAgent = vm::selectCreatorAgent,
+            onGenerate = vm::runCreatorAgent,
+            onSaveDraft = vm::saveCreatorDraft,
+            onDeleteDraft = vm::deleteCreatorDraft,
+            onSpeakSummary = vm::speakCreatorSummary,
+            onDismiss = { showCreator = false }
         )
     }
 
@@ -1059,7 +1133,9 @@ private fun SettingsDialog(
     onClearElevenLabsKey: () -> Unit = {},
     onToggleOverlay: () -> Unit,
     onOpenAccessibility: () -> Unit,
-    onOpenCreator: () -> Unit = {}
+    onOpenCreator: () -> Unit = {},
+    wakeWordEnabled: Boolean = false,
+    onToggleWakeWord: (Boolean) -> Unit = {}
 ) {
     var key by remember { mutableStateOf("") }
     var elevenKey by remember { mutableStateOf("") }
@@ -1077,6 +1153,32 @@ private fun SettingsDialog(
                     Icon(Icons.Filled.VideoLibrary, contentDescription = null, tint = Color(0xFFFF4F6D), modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
                     Text("YouTube Creator Suite (11 Agents)", color = LyraText)
+                }
+                Spacer(Modifier.height(10.dp))
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp),
+                    color = Color(0xFF141A29),
+                    border = BorderStroke(1.dp, if (wakeWordEnabled) LyraCyan else LyraSurfaceVariant)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Background Hey Lyra", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = LyraText)
+                            Text(
+                                text = if (wakeWordEnabled) "Offline Vosk listening ON" else "Say 'Hey Lyra' even in background",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (wakeWordEnabled) LyraCyan else LyraMuted
+                            )
+                        }
+                        Switch(
+                            checked = wakeWordEnabled,
+                            onCheckedChange = onToggleWakeWord,
+                            colors = SwitchDefaults.colors(checkedThumbColor = Color.White, checkedTrackColor = LyraCyan)
+                        )
+                    }
                 }
                 Spacer(Modifier.height(14.dp))
                 Text("Lyra Personality / Tone", style = MaterialTheme.typography.labelLarge, color = LyraCyan)

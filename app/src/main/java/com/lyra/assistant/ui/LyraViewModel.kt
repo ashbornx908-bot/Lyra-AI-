@@ -154,14 +154,19 @@ class LyraViewModel(application: Application) : AndroidViewModel(application) {
             LyraOverlayBus.isAudioPlaying.value = false
             _notice.value = message
             setState(LyraState.IDLE)
+            com.lyra.assistant.voice.LyraWakeWordService.resume(appContext)
         },
         onSpeakingStart = {
+            com.lyra.assistant.voice.LyraWakeWordService.pause(appContext)
             LyraOverlayBus.isAudioPlaying.value = true
             setState(LyraState.SPEAKING)
         },
         onSpeakingDone = {
             LyraOverlayBus.isAudioPlaying.value = false
             setState(LyraState.IDLE)
+            if (!LyraOverlayBus.continuousMode.value) {
+                com.lyra.assistant.voice.LyraWakeWordService.resume(appContext)
+            }
         },
         moodProvider = { _mood.value }
     )
@@ -172,12 +177,32 @@ class LyraViewModel(application: Application) : AndroidViewModel(application) {
         refreshWeather()
     }
 
+    /** Called when offline Vosk detects "Hey Lyra" / "Lyra" — captures one command and auto-resumes after TTS onDone. */
+    fun triggerWakeWordCommand() {
+        if (!com.lyra.assistant.voice.LyraWakeWordService.hasMicPermission(appContext)) return
+        com.lyra.assistant.voice.LyraWakeWordService.pause(appContext)
+        if (_state.value == LyraState.SPEAKING || LyraOverlayBus.isAudioPlaying.value) {
+            voice.stopSpeaking()
+        }
+        voice.isContinuousMode = false
+        LyraOverlayBus.continuousMode.value = false
+        LyraOverlayBus.appMicActive.value = true
+        setState(LyraState.LISTENING)
+        // Small delay lets Vosk's AudioRecord release cleanly before SpeechRecognizer opens the mic
+        android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+            if (_state.value == LyraState.LISTENING) {
+                voice.startListening()
+            }
+        }, 220L)
+    }
+
     fun startListening() {
         if (voice.isContinuousMode || _state.value == LyraState.LISTENING) {
             voice.stopContinuousListening()
             LyraOverlayBus.continuousMode.value = false
             LyraOverlayBus.appMicActive.value = false
             setState(LyraState.IDLE)
+            com.lyra.assistant.voice.LyraWakeWordService.resume(appContext)
             return
         }
         if (_state.value == LyraState.SPEAKING || LyraOverlayBus.isAudioPlaying.value) {
@@ -185,6 +210,7 @@ class LyraViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         if (_state.value != LyraState.IDLE) return
+        com.lyra.assistant.voice.LyraWakeWordService.pause(appContext)
         voice.isContinuousMode = true
         LyraOverlayBus.continuousMode.value = true
         LyraOverlayBus.appMicActive.value = true
