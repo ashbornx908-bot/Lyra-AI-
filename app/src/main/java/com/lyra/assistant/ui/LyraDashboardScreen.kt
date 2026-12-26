@@ -412,7 +412,17 @@ fun LyraDashboardScreen(
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             val cleanReply = remember(lastReply) { EmotionParser.stripAllTags(lastReply) }
-            if (cleanReply.isNotBlank()) { ReplyCard(cleanReply, emotion, activeReplyAgent); Spacer(Modifier.height(8.dp)) }
+            if (cleanReply.isNotBlank()) {
+                ReplyCard(
+                    text = cleanReply,
+                    emotion = emotion,
+                    agent = activeReplyAgent,
+                    onSaveDraft = activeReplyAgent?.let { ag ->
+                        { vm.saveCreatorDraft(ag, "${ag.badge} Draft", cleanReply) }
+                    }
+                )
+                Spacer(Modifier.height(8.dp))
+            }
             if (lastImage != null) { ImageCard(lastImage); Spacer(Modifier.height(8.dp)) }
             if (notice != null) {
                 Surface(
@@ -934,7 +944,8 @@ private fun StatusPill(label: String) {
 private fun ReplyCard(
     text: String,
     emotion: LyraEmotion = LyraEmotion.NEUTRAL,
-    agent: YouTubeAgent? = null
+    agent: YouTubeAgent? = null,
+    onSaveDraft: (() -> Unit)? = null
 ) {
     val formatted = remember(text) {
         buildAnnotatedString {
@@ -968,18 +979,35 @@ private fun ReplyCard(
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             if (agent != null) {
-                Surface(
-                    shape = RoundedCornerShape(50),
-                    color = Color(0x33FF4F6D),
-                    border = BorderStroke(0.8.dp, Color(0x99FF4F6D))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = "${agent.emoji} ${agent.badge}",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = Color(0xFFFF8FA3),
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                    )
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = Color(0x33FF4F6D),
+                        border = BorderStroke(0.8.dp, Color(0x99FF4F6D))
+                    ) {
+                        Text(
+                            text = "${agent.emoji} ${agent.badge}",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color(0xFFFF8FA3),
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                        )
+                    }
+                    if (onSaveDraft != null) {
+                        TextButton(
+                            onClick = onSaveDraft,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                            modifier = Modifier.height(26.dp)
+                        ) {
+                            Icon(Icons.Filled.BookmarkAdd, contentDescription = "Save Draft", tint = LyraCyan, modifier = Modifier.size(14.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Save Draft", style = MaterialTheme.typography.labelSmall, color = LyraCyan)
+                        }
+                    }
                 }
             }
             Text(text = formatted, style = MaterialTheme.typography.bodyLarge, color = LyraText)

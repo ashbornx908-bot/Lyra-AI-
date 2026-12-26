@@ -94,7 +94,7 @@ For each day (Day 1 to Day 7) include: Format (Short/Long/Community), Topic, Hoo
     ),
     LONG_TO_SHORTS(
         id = "long-to-shorts",
-        badge = "Clipper",
+        badge = "Long→Shorts",
         emoji = "🎞️",
         shortHint = "Extract top 30–60s high-retention clips from long scripts",
         inputHint = "Long video script ya transcript paste karo...",
@@ -158,6 +158,83 @@ Give clear, prioritized, actionable growth recommendations based on the user's n
 - Biggest Bottleneck (Packaging, Hook, Retention, or Consistency)
 - 3 High-Impact Moves for this week
 - Content Pillar Split & Next Experiment to test."""
+    ),
+    YT_MOTION(
+        id = "yt-motion",
+        badge = "Motion Editor",
+        emoji = "⚡",
+        shortHint = "CapCut/InShot keyframes, velocity ramps, shakes & beat sync",
+        inputHint = "Clip vibe ya edit idea batao (e.g., bike reel speed ramp)...",
+        autoSaveDraft = true,
+        roleInstructions = """You are Lyra's Motion Editor agent (id: yt-motion), specializing in CapCut and InShot mobile edits.
+Output a structured mobile-editing blueprint with:
+- Timestamps (e.g., 0:00–0:02, 0:02–0:05)
+- Keyframe steps (Scale %, Position X/Y, Rotation values)
+- Velocity curve tips (e.g., Ease Out, Flash In, slow-mo ramp)
+- Beat-sync markers (exact cut/flash/zoom hits on beat)
+- Motion blur & shake cues (intensity, speed, transition names)
+- Quick color & sharpen settings for mobile clarity.
+Use parentheses ( ) instead of square brackets."""
+    ),
+    YT_CLIPPER(
+        id = "yt-clipper",
+        badge = "Clipper",
+        emoji = "✂️",
+        shortHint = "Extract high-retention 15–60s clips, trims & 9:16 framing",
+        inputHint = "Transcript, script ya topic paste karo Shorts clips ke liye...",
+        autoSaveDraft = true,
+        roleInstructions = """You are Lyra's Clipping & Editing agent (id: yt-clipper), focused on high-retention Shorts and Reels cuts.
+From any transcript, script, or topic:
+- Extract the best high-retention 15–60s moments with timestamps & hook line
+- Flag dead-air cuts, filler pauses, and trim/jump-cut points
+- List 9:16 framing cues (face center, split-screen, B-roll timing)
+- Add punch-in zoom moments (e.g., 100% -> 118%) every 2–4s
+- Suggest bold 2–3 word caption highlights with pop colors.
+Use parentheses ( ) instead of square brackets."""
+    ),
+    YT_SFX(
+        id = "yt-sfx",
+        badge = "SFX Designer",
+        emoji = "🔊",
+        shortHint = "Timestamped risers, whooshes, bass drops, BGM mood & BPM",
+        inputHint = "Scene ya timestamps batao SFX aur BGM sync ke liye...",
+        autoSaveDraft = true,
+        roleInstructions = """You are Lyra's SFX & Sound Design agent (id: yt-sfx) for punchy Reels and YouTube edits.
+Output:
+- Timestamped SFX list (risers, hits, whooshes, bass drops, stings) with volume %
+- Recommended BGM mood, genre keywords, and target BPM
+- Music sync cues (where to duck BGM under voiceover or mute for tension).
+Use parentheses ( ) instead of square brackets."""
+    ),
+    YT_VISUALS(
+        id = "yt-visuals",
+        badge = "Visuals & Grade",
+        emoji = "🎨",
+        shortHint = "Color grade sliders, HSL tweaks, 4K settings & B-roll prompts",
+        inputHint = "Scene mood ya vibe batao color grade aur visual prompts ke liye...",
+        autoSaveDraft = true,
+        roleInstructions = """You are Lyra's Visual & Color Grade agent (id: yt-visuals).
+Output:
+- Exact mobile color grading sliders (exposure, contrast, highlights, shadows, saturation, sharpen, vignette)
+- HSL tweaks for key colors (skin tones, sky, greens, etc.)
+- Quick 4K export settings for crisp uploads
+- 3–4 copy-paste AI visual / B-roll prompts (lighting, lens, framing, aspect ratio).
+Use parentheses ( ) instead of square brackets."""
+    ),
+    YT_MEME(
+        id = "yt-meme",
+        badge = "Meme Timing",
+        emoji = "😂",
+        shortHint = "Timed meme inserts, sound stings & Hinglish roast cutaways",
+        inputHint = "Script ya joke idea likho meme timing aur punchlines ke liye...",
+        autoSaveDraft = true,
+        roleInstructions = """You are Lyra's Meme & Roast Timing agent (id: yt-meme), sharp at Hinglish/English comedy timing.
+Output:
+- Well-timed meme inserts (classic templates, freeze-frames, quick zoom-ins)
+- Comedy sound stings (vine boom, record scratch, bruh, crickets, sad violin)
+- Sharp Hinglish/English reaction cutaways and 1-line roast text overlays
+- Snappy cut pacing tips (0.4–1.2s) for higher comments and replays.
+Use parentheses ( ) instead of square brackets."""
     );
 
     companion object {
@@ -176,7 +253,7 @@ data class CreatorDraft(
 
 /**
  * Lightweight, zero-overhead YouTube Creator Agent Router optimized for 4GB RAM Android.
- * Uses Lyra's existing Gemini client and dynamically swaps system prompts for all 11 skills.
+ * Uses Lyra's existing Gemini client and dynamically swaps system prompts for all 16 skills.
  */
 object YouTubeAgentRouter {
 
@@ -189,9 +266,53 @@ object YouTubeAgentRouter {
     // Ordered from most-specific multi-word intents to broader single-word intents.
     private val INTENT_RULES = listOf(
         IntentRule(
+            agent = YouTubeAgent.YT_MOTION,
+            exactPhrases = listOf("speed ramp", "beat sync", "motion blur"),
+            wordRegexes = listOf(
+                Regex("""\bmotion\b"""),
+                Regex("""\bkeyframe(?:s)?\b"""),
+                Regex("""\bvelocity\b"""),
+                Regex("""\bgraph\b"""),
+                Regex("""\btransition(?:s)?\b"""),
+                Regex("""\bshake\b""")
+            )
+        ),
+        IntentRule(
+            agent = YouTubeAgent.YT_SFX,
+            exactPhrases = listOf("sound effect", "sound effects", "bass drop", "music sync", "sound design"),
+            wordRegexes = listOf(
+                Regex("""\bsfx\b"""),
+                Regex("""\bwhoosh\b"""),
+                Regex("""\briser(?:s)?\b"""),
+                Regex("""\bbgm\b""")
+            )
+        ),
+        IntentRule(
+            agent = YouTubeAgent.YT_VISUALS,
+            exactPhrases = listOf("color grade", "color grading", "b-roll prompt", "b roll prompt", "visual prompt", "4k settings"),
+            wordRegexes = listOf(Regex("""\bfilter(?:s)?\b"""))
+        ),
+        IntentRule(
+            agent = YouTubeAgent.YT_MEME,
+            exactPhrases = listOf("funny cut", "funny cuts", "meme insert"),
+            wordRegexes = listOf(
+                Regex("""\bmeme(?:s)?\b"""),
+                Regex("""\broast(?:s|ing)?\b"""),
+                Regex("""\bpunchline(?:s)?\b"""),
+                Regex("""\breaction(?:s)?\b""")
+            )
+        ),
+        IntentRule(
             agent = YouTubeAgent.LONG_TO_SHORTS,
-            exactPhrases = listOf("long to shorts", "long-to-shorts", "long to short", "extract clips", "repurpose"),
-            wordRegexes = listOf(Regex("""\bclip(?:s|per)?\b"""))
+            exactPhrases = listOf("long to shorts", "long-to-shorts", "long to short", "extract clips")
+        ),
+        IntentRule(
+            agent = YouTubeAgent.YT_CLIPPER,
+            exactPhrases = listOf("shorts cut", "cut points", "jump cut", "repurpose"),
+            wordRegexes = listOf(
+                Regex("""\bclip(?:ping|s|per)?\b"""),
+                Regex("""\btrim(?:ming)?\b""")
+            )
         ),
         IntentRule(
             agent = YouTubeAgent.RETENTION_AUDITOR,
@@ -230,7 +351,7 @@ object YouTubeAgentRouter {
         ),
         IntentRule(
             agent = YouTubeAgent.YT_EDIT,
-            exactPhrases = listOf("edit plan", "b-roll", "b roll", "jump cut", "editing plan"),
+            exactPhrases = listOf("edit plan", "b-roll", "b roll", "editing plan"),
             wordRegexes = listOf(Regex("""\bedit(?:ing)?\b"""), Regex("""\bcuts\b"""))
         ),
         IntentRule(

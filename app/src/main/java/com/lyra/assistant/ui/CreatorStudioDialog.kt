@@ -118,7 +118,7 @@ fun CreatorStudioDialog(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     CreatorTabPill(
-                        label = "11 Agents",
+                        label = "${YouTubeAgent.entries.size} Agents",
                         selected = activeTab == 0,
                         modifier = Modifier.weight(1f),
                         onClick = { activeTab = 0 }
@@ -132,7 +132,7 @@ fun CreatorStudioDialog(
                 }
 
                 if (activeTab == 0) {
-                    // Clean horizontal scrollable pill bar of all 11 creator agents
+                    // Clean horizontal scrollable pill bar of all creator agents
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
