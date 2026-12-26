@@ -85,6 +85,9 @@ class LyraOverlayService : Service() {
     private var isLiveModeActive = false
     @Volatile
     private var activeListening = false
+    /** True strictly while SpeechRecognizer has an active listening session (prevents overlapping calls). */
+    @Volatile
+    private var isListening = false
     @Volatile
     private var overlayTtsSpeaking = false
     private var lastTtsDoneMs = 0L
@@ -95,6 +98,11 @@ class LyraOverlayService : Service() {
     private sealed class SessionOutcome {
         object Spoken : SessionOutcome()
         data class Failed(val code: Int) : SessionOutcome()
+    }
+
+    private fun runOnMain(block: () -> Unit) {
+        if (Looper.myLooper() == Looper.getMainLooper()) block()
+        else mainHandler.post(block)
     }
 
     private fun isOverlayBusy(): Boolean {
@@ -123,19 +131,33 @@ class LyraOverlayService : Service() {
         LyraOverlayBus.continuousMode.value = active
     }
 
-    private fun scheduleListeningRestart(delayMs: Long = 350L) {
-        mainHandler.removeCallbacks(restartListenRunnable)
-        if (!isLiveModeActive || LyraOverlayBus.muted.value || liveClient?.isConnected() == true) return
-        mainHandler.postDelayed(restartListenRunnable, delayMs)
+    private fun scheduleListeningRestart(delayMs: Long = 400L) {
+        runOnMain {
+            mainHandler.removeCallbacks(restartListenRunnable)
+            if (!isLiveModeActive || LyraOverlayBus.muted.value || liveClient?.isConnected() == true) return@runOnMain
+            if (isOverlayBusy()) return@runOnMain
+            mainHandler.postDelayed(restartListenRunnable, delayMs)
+        }
+    }
+
+    /** Immediately pauses SpeechRecognizer and clears pending restarts (safe to call from any thread). */
+    private fun pauseListening(destroyRecognizer: Boolean = false) {
+        runOnMain {
+            mainHandler.removeCallbacks(restartListenRunnable)
+            if (destroyRecognizer) {
+                stopRecognizerSession()
+            } else {
+                cancelRecognizerSession()
+            }
+        }
     }
 
     private fun stopLiveModeAndSpeech() {
         setLiveMode(false)
         overlayTtsSpeaking = false
-        mainHandler.removeCallbacks(restartListenRunnable)
         listeningJob?.cancel()
         listeningJob = null
-        stopRecognizerSession()
+        pauseListening(destroyRecognizer = true)
         runCatching { overlayVoice?.stopAll() }
         LyraOverlayBus.isAudioPlaying.value = false
         if (!LyraOverlayBus.appMicActive.value) {
@@ -146,6 +168,7 @@ class LyraOverlayService : Service() {
     private val recognitionListener = object : RecognitionListener {
         override fun onReadyForSpeech(params: Bundle?) {
             if (!overlayTtsSpeaking && isLiveModeActive) {
+                isListening = true
                 LyraOverlayBus.state.value = LyraState.LISTENING
             }
         }
@@ -153,14 +176,18 @@ class LyraOverlayService : Service() {
         override fun onBeginningOfSpeech() {}
         override fun onRmsChanged(rmsdB: Float) {}
         override fun onBufferReceived(buffer: ByteArray?) {}
-        override fun onEndOfSpeech() {}
+        override fun onEndOfSpeech() {
+            isListening = false
+        }
 
         override fun onError(error: Int) {
+            isListening = false
             // Strictly ignore mic errors while Lyra is speaking so TTS never triggers echo loops
             if (overlayTtsSpeaking) return
             when (error) {
                 SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> {
                     setLiveMode(false)
+                    pauseListening(destroyRecognizer = true)
                     LyraOverlayBus.state.value = LyraState.IDLE
                     Toast.makeText(this@LyraOverlayService, "Mic permission enable karo", Toast.LENGTH_SHORT).show()
                 }
@@ -168,17 +195,35 @@ class LyraOverlayService : Service() {
                 SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> {
                     // Silent recovery: no error toast and never exit Live Mode on silence
                     if (isLiveModeActive && !LyraOverlayBus.muted.value && !isOverlayBusy()) {
-                        scheduleListeningRestart(500L)
+                        scheduleListeningRestart(400L)
                     } else if (!overlayTtsSpeaking && !LyraOverlayBus.appMicActive.value) {
                         LyraOverlayBus.state.value = LyraState.IDLE
                     }
                 }
-                SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> {
+                SpeechRecognizer.ERROR_RECOGNIZER_BUSY,
+                SpeechRecognizer.ERROR_CLIENT -> {
+                    // Cancel & reset cleanly before retrying after ~700ms on Android 14
+                    pauseListening(destroyRecognizer = true)
                     if (isLiveModeActive && !LyraOverlayBus.muted.value && !isOverlayBusy()) {
-                        scheduleListeningRestart(900L)
+                        scheduleListeningRestart(700L)
+                    } else if (!overlayTtsSpeaking && !LyraOverlayBus.appMicActive.value) {
+                        LyraOverlayBus.state.value = LyraState.IDLE
+                    }
+                }
+                SpeechRecognizer.ERROR_AUDIO,
+                SpeechRecognizer.ERROR_NETWORK,
+                SpeechRecognizer.ERROR_NETWORK_TIMEOUT,
+                SpeechRecognizer.ERROR_SERVER -> {
+                    // Retry with short backoff instead of silently killing Live Mode
+                    pauseListening(destroyRecognizer = false)
+                    if (isLiveModeActive && !LyraOverlayBus.muted.value && !isOverlayBusy()) {
+                        scheduleListeningRestart(1000L)
+                    } else if (!overlayTtsSpeaking && !LyraOverlayBus.appMicActive.value) {
+                        LyraOverlayBus.state.value = LyraState.IDLE
                     }
                 }
                 else -> {
+                    pauseListening(destroyRecognizer = false)
                     if (isLiveModeActive && !LyraOverlayBus.muted.value && !isOverlayBusy()) {
                         scheduleListeningRestart(700L)
                     } else if (!overlayTtsSpeaking && !LyraOverlayBus.appMicActive.value) {
@@ -189,12 +234,13 @@ class LyraOverlayService : Service() {
         }
 
         override fun onResults(results: Bundle?) {
+            isListening = false
             // Strictly ignore mic audio while TTS is speaking to stop echo/self-triggering
             if (overlayTtsSpeaking) return
             val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.trim()
             if (text.isNullOrEmpty()) {
                 if (isLiveModeActive && !LyraOverlayBus.muted.value && !isOverlayBusy()) {
-                    scheduleListeningRestart(500L)
+                    scheduleListeningRestart(400L)
                 } else {
                     LyraOverlayBus.state.value = LyraState.IDLE
                 }
@@ -226,20 +272,19 @@ class LyraOverlayService : Service() {
             onFailure = {},
             onSpeakingStart = {
                 overlayTtsSpeaking = true
-                mainHandler.removeCallbacks(restartListenRunnable)
-                stopRecognizerSession()
+                pauseListening(destroyRecognizer = false)
                 LyraOverlayBus.isAudioPlaying.value = true
                 LyraOverlayBus.state.value = LyraState.SPEAKING
             },
             onSpeakingDone = {
-                mainHandler.post {
+                runOnMain {
                     overlayTtsSpeaking = false
                     LyraOverlayBus.isAudioPlaying.value = false
                     lastTtsDoneMs = System.currentTimeMillis()
                     if (isLiveModeActive && !LyraOverlayBus.muted.value && !LyraOverlayBus.appMicActive.value && liveClient?.isConnected() != true) {
-                        // Automatically restart listening after ~350ms so conversation flows hands-free
+                        // Automatically restart listening after ~400ms inside TTS onDone
                         LyraOverlayBus.state.value = LyraState.IDLE
-                        scheduleListeningRestart(350L)
+                        scheduleListeningRestart(400L)
                     } else {
                         if (!LyraOverlayBus.appMicActive.value) {
                             LyraOverlayBus.state.value = LyraState.IDLE
@@ -262,10 +307,9 @@ class LyraOverlayService : Service() {
                 orbView?.setLyraState(state)
                 glowView?.setLyraState(state)
                 updateHud(state)
-                // Pause/destroy the SpeechRecognizer while Lyra is speaking, thinking, or acting.
+                // Pause the SpeechRecognizer immediately while Lyra is speaking, thinking, or acting.
                 if (state == LyraState.SPEAKING || state == LyraState.THINKING || state == LyraState.AUTOMATING) {
-                    mainHandler.removeCallbacks(restartListenRunnable)
-                    stopRecognizerSession()
+                    pauseListening(destroyRecognizer = false)
                 }
             }
         }
@@ -293,23 +337,21 @@ class LyraOverlayService : Service() {
                 liveClient?.setMuted(isMuted)
                 hudMuteView?.text = if (isMuted) "Muted" else "Mute"
                 if (isMuted && liveClient?.isConnected() != true) {
-                    mainHandler.removeCallbacks(restartListenRunnable)
-                    stopRecognizerSession()
+                    pauseListening(destroyRecognizer = false)
                     if (!overlayTtsSpeaking && !LyraOverlayBus.appMicActive.value) {
                         LyraOverlayBus.state.value = LyraState.IDLE
                     }
                 } else if (!isMuted && isLiveModeActive && liveClient?.isConnected() != true && !isOverlayBusy()) {
-                    scheduleListeningRestart(200L)
+                    scheduleListeningRestart(250L)
                 }
             }
         }
         scope.launch {
             LyraOverlayBus.appMicActive.collect { inApp ->
                 if (inApp) {
-                    mainHandler.removeCallbacks(restartListenRunnable)
-                    stopRecognizerSession()
+                    pauseListening(destroyRecognizer = true)
                 } else if (isLiveModeActive && !LyraOverlayBus.muted.value && liveClient?.isConnected() != true && !isOverlayBusy()) {
-                    scheduleListeningRestart(350L)
+                    scheduleListeningRestart(400L)
                 }
             }
         }
@@ -745,15 +787,14 @@ class LyraOverlayService : Service() {
         listeningJob = null
         mainHandler.removeCallbacks(restartListenRunnable)
         if (LyraOverlayBus.muted.value || isOverlayBusy()) {
-            scheduleListeningRestart(350L)
             return
         }
-        // Start listening immediately when Live Mode turns ON; honor a short ~350ms cooldown right after TTS
+        // Start listening immediately when Live Mode turns ON; honor a ~400ms cooldown right after TTS
         val sinceTts = System.currentTimeMillis() - lastTtsDoneMs
-        if (lastTtsDoneMs > 0L && sinceTts < 350L) {
-            scheduleListeningRestart(350L - sinceTts)
+        if (lastTtsDoneMs > 0L && sinceTts < 400L) {
+            scheduleListeningRestart(400L - sinceTts)
         } else {
-            mainHandler.post { startRecognizerSession() }
+            runOnMain { startRecognizerSession() }
         }
     }
 
@@ -761,49 +802,72 @@ class LyraOverlayService : Service() {
         setLiveMode(false)
         listeningJob?.cancel()
         listeningJob = null
-        mainHandler.removeCallbacks(restartListenRunnable)
-        stopRecognizerSession()
+        pauseListening(destroyRecognizer = true)
         if (!LyraOverlayBus.appMicActive.value && !overlayTtsSpeaking) {
             LyraOverlayBus.state.value = LyraState.IDLE
         }
     }
 
     private fun startRecognizerSession() {
-        if (!isLiveModeActive || LyraOverlayBus.muted.value || isOverlayBusy()) return
-        stopRecognizerSession()
-        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
-            setLiveMode(false)
-            LyraOverlayBus.state.value = LyraState.IDLE
-            Toast.makeText(this, "Speech recognition available nahi hai", Toast.LENGTH_SHORT).show()
-            return
-        }
-        if (LyraOverlayBus.appMicActive.value) {
-            return
-        }
-        recognizer = SpeechRecognizer.createSpeechRecognizer(this).apply {
-            setRecognitionListener(recognitionListener)
-        }
-        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-IN")
-            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
-            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1500L)
-        }
-        LyraOverlayBus.state.value = LyraState.LISTENING
-        try {
-            recognizer?.startListening(intent)
-        } catch (_: Exception) {
-            stopRecognizerSession()
-            if (isLiveModeActive) {
-                scheduleListeningRestart(600L)
-            } else {
+        runOnMain {
+            if (!isLiveModeActive || LyraOverlayBus.muted.value || isOverlayBusy()) return@runOnMain
+            if (LyraOverlayBus.appMicActive.value) return@runOnMain
+            mainHandler.removeCallbacks(restartListenRunnable)
+
+            // Guard against overlapping startListening() calls on Android 14
+            if (isListening) {
+                cancelRecognizerSession()
+                scheduleListeningRestart(700L)
+                return@runOnMain
+            }
+
+            if (!SpeechRecognizer.isRecognitionAvailable(this)) {
+                setLiveMode(false)
                 LyraOverlayBus.state.value = LyraState.IDLE
+                Toast.makeText(this, "Speech recognition available nahi hai", Toast.LENGTH_SHORT).show()
+                return@runOnMain
+            }
+
+            // Safely cancel any leftover session before starting a fresh one
+            val active = recognizer ?: SpeechRecognizer.createSpeechRecognizer(this).apply {
+                setRecognitionListener(recognitionListener)
+            }.also { recognizer = it }
+            runCatching { active.cancel() }
+
+            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-IN")
+                putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
+                putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1500L)
+            }
+            isListening = true
+            LyraOverlayBus.state.value = LyraState.LISTENING
+            try {
+                active.startListening(intent)
+            } catch (_: Exception) {
+                isListening = false
+                stopRecognizerSession()
+                if (isLiveModeActive && !isOverlayBusy()) {
+                    scheduleListeningRestart(700L)
+                } else {
+                    LyraOverlayBus.state.value = LyraState.IDLE
+                }
             }
         }
     }
 
+    private fun cancelRecognizerSession() {
+        isListening = false
+        val current = recognizer ?: return
+        runCatching {
+            current.stopListening()
+            current.cancel()
+        }
+    }
+
     private fun stopRecognizerSession() {
+        isListening = false
         val current = recognizer ?: return
         recognizer = null
         runCatching {
@@ -851,7 +915,7 @@ class LyraOverlayService : Service() {
         if (clean.isEmpty()) {
             if (isLiveModeActive && !LyraOverlayBus.muted.value && !LyraOverlayBus.appMicActive.value) {
                 LyraOverlayBus.state.value = LyraState.IDLE
-                scheduleListeningRestart(350L)
+                scheduleListeningRestart(400L)
             }
             return
         }
@@ -860,22 +924,21 @@ class LyraOverlayService : Service() {
             LyraOverlayBus.caption.value = clean.take(120)
             LyraOverlayBus.state.value = LyraState.IDLE
             if (isLiveModeActive && !LyraOverlayBus.muted.value && !LyraOverlayBus.appMicActive.value) {
-                scheduleListeningRestart(350L)
+                scheduleListeningRestart(400L)
             }
             return
         }
-        // Strictly stop mic & cancel any pending restart BEFORE TTS starts so Lyra never hears herself.
+        // Strictly pause mic & clear pending restarts BEFORE TTS starts so Lyra never hears herself.
         // Do NOT set isAudioPlaying / SPEAKING here — wait for onSpeakingStart callback!
         overlayTtsSpeaking = true
-        mainHandler.removeCallbacks(restartListenRunnable)
-        stopRecognizerSession()
+        pauseListening(destroyRecognizer = false)
         overlayVoice?.speak(clean, effectiveEmotion) ?: run {
             overlayTtsSpeaking = false
             LyraOverlayBus.isAudioPlaying.value = false
             lastTtsDoneMs = System.currentTimeMillis()
             LyraOverlayBus.state.value = LyraState.IDLE
             if (isLiveModeActive && !LyraOverlayBus.muted.value && !LyraOverlayBus.appMicActive.value) {
-                scheduleListeningRestart(350L)
+                scheduleListeningRestart(400L)
             }
         }
     }

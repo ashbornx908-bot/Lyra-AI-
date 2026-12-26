@@ -48,66 +48,105 @@ class VoiceManager(
     /** Hands-free continuous listening mode (auto-restarts after results & recoverable errors). */
     @Volatile
     var isContinuousMode: Boolean = false
+    /** True strictly while SpeechRecognizer has an active listening session (prevents ERROR_RECOGNIZER_BUSY). */
+    @Volatile
+    private var isListening: Boolean = false
+
+    private fun runOnMain(block: () -> Unit) {
+        if (Looper.myLooper() == Looper.getMainLooper()) block()
+        else mainHandler.post(block)
+    }
 
     private val restartRunnable = Runnable {
-        if (isContinuousMode && !isSpeaking) {
+        if (isContinuousMode && !isSpeaking && !isListening) {
             startListening()
         }
     }
 
-    private fun scheduleRestartIfContinuous(delayMs: Long = 350L) {
-        mainHandler.removeCallbacks(restartRunnable)
-        if (isContinuousMode && !isSpeaking) {
-            mainHandler.postDelayed(restartRunnable, delayMs)
+    private fun scheduleRestartIfContinuous(delayMs: Long = 400L) {
+        runOnMain {
+            mainHandler.removeCallbacks(restartRunnable)
+            if (isContinuousMode && !isSpeaking) {
+                mainHandler.postDelayed(restartRunnable, delayMs)
+            }
+        }
+    }
+
+    /** Immediately pauses SpeechRecognizer and clears pending restarts on the Main thread. */
+    fun pauseListening() {
+        runOnMain {
+            mainHandler.removeCallbacks(restartRunnable)
+            isListening = false
+            runCatching { recognizer?.cancel() }
         }
     }
 
     private val recognitionListener = object : RecognitionListener {
-        override fun onReadyForSpeech(params: Bundle?) {}
+        override fun onReadyForSpeech(params: Bundle?) {
+            if (!isSpeaking) isListening = true
+        }
         override fun onBeginningOfSpeech() {}
         override fun onRmsChanged(rmsdB: Float) {}
         override fun onBufferReceived(buffer: ByteArray?) {}
-        override fun onEndOfSpeech() {}
+        override fun onEndOfSpeech() {
+            isListening = false
+        }
         override fun onError(error: Int) {
+            isListening = false
             // Strictly ignore mic errors while TTS is speaking to prevent echo loops
             if (isSpeaking) return
             when (error) {
                 SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> {
                     isContinuousMode = false
+                    pauseListening()
                     onFailure("Mic permission enable karo")
                 }
                 SpeechRecognizer.ERROR_NO_MATCH,
                 SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> {
                     if (isContinuousMode) {
-                        scheduleRestartIfContinuous(500L)
+                        scheduleRestartIfContinuous(400L)
                     } else {
                         onFailure("Sun nahi paayi, dobara bolo")
                     }
                 }
-                SpeechRecognizer.ERROR_CLIENT,
-                SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> {
+                SpeechRecognizer.ERROR_RECOGNIZER_BUSY,
+                SpeechRecognizer.ERROR_CLIENT -> {
+                    pauseListening()
                     if (isContinuousMode) {
                         scheduleRestartIfContinuous(700L)
                     } else {
                         onFailure("Sun nahi paayi, dobara bolo")
                     }
                 }
+                SpeechRecognizer.ERROR_AUDIO,
+                SpeechRecognizer.ERROR_NETWORK,
+                SpeechRecognizer.ERROR_NETWORK_TIMEOUT,
+                SpeechRecognizer.ERROR_SERVER -> {
+                    pauseListening()
+                    if (isContinuousMode) {
+                        scheduleRestartIfContinuous(1000L)
+                    } else {
+                        onFailure("Sun nahi paayi, dobara bolo")
+                    }
+                }
                 else -> {
-                    if (isContinuousMode) scheduleRestartIfContinuous(600L)
+                    pauseListening()
+                    if (isContinuousMode) scheduleRestartIfContinuous(700L)
                     else onFailure("Sun nahi paayi, dobara bolo")
                 }
             }
         }
         override fun onResults(results: Bundle?) {
+            isListening = false
             // Strictly ignore mic results while TTS is speaking (prevents self-triggering)
             if (isSpeaking) return
             val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
             if (text.isNullOrBlank()) {
-                if (isContinuousMode) scheduleRestartIfContinuous(500L)
+                if (isContinuousMode) scheduleRestartIfContinuous(400L)
                 else onFailure("Sun nahi paayi, dobara bolo")
             } else {
                 onSpeechResult(text)
-                if (isContinuousMode && !isSpeaking) scheduleRestartIfContinuous(350L)
+                if (isContinuousMode && !isSpeaking) scheduleRestartIfContinuous(400L)
             }
         }
         override fun onPartialResults(partialResults: Bundle?) {}
@@ -129,14 +168,8 @@ class VoiceManager(
                         override fun onStart(utteranceId: String?) {
                             if (activeBaseId.isNotEmpty() && utteranceId?.startsWith(activeBaseId) == false) return
                             isSpeaking = true
-                            mainHandler.removeCallbacks(restartRunnable)
-                            mainHandler.post {
-                                runCatching {
-                                    recognizer?.stopListening()
-                                    recognizer?.cancel()
-                                }
-                                onSpeakingStart()
-                            }
+                            pauseListening()
+                            mainHandler.post { onSpeakingStart() }
                         }
                         override fun onDone(utteranceId: String?) {
                             if (activeBaseId.isNotEmpty() && utteranceId?.startsWith(activeBaseId) == false) return
@@ -144,7 +177,7 @@ class VoiceManager(
                             isSpeaking = false
                             mainHandler.post {
                                 onSpeakingDone()
-                                scheduleRestartIfContinuous(350L)
+                                scheduleRestartIfContinuous(400L)
                             }
                         }
                         @Deprecated("Deprecated in Java")
@@ -153,7 +186,7 @@ class VoiceManager(
                             isSpeaking = false
                             mainHandler.post {
                                 onSpeakingDone()
-                                scheduleRestartIfContinuous(350L)
+                                scheduleRestartIfContinuous(400L)
                             }
                         }
                         override fun onError(utteranceId: String?, errorCode: Int) {
@@ -161,7 +194,7 @@ class VoiceManager(
                             isSpeaking = false
                             mainHandler.post {
                                 onSpeakingDone()
-                                scheduleRestartIfContinuous(350L)
+                                scheduleRestartIfContinuous(400L)
                             }
                         }
                     })
@@ -176,28 +209,35 @@ class VoiceManager(
     }
 
     fun startListening() {
-        val speech = recognizer ?: run {
-            onFailure("Is phone par speech recognition available nahi hai"); return
-        }
-        if (isSpeaking) return
-        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-IN")
-            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
-        }
-        runCatching { speech.startListening(intent) }.onFailure {
-            if (isContinuousMode) scheduleRestartIfContinuous(400L)
-            else onFailure("Mic start nahi ho paaya")
+        runOnMain {
+            val speech = recognizer ?: run {
+                onFailure("Is phone par speech recognition available nahi hai")
+                return@runOnMain
+            }
+            if (isSpeaking) return@runOnMain
+            mainHandler.removeCallbacks(restartRunnable)
+            if (isListening) {
+                isListening = false
+                runCatching { speech.cancel() }
+            }
+            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-IN")
+                putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
+            }
+            isListening = true
+            runCatching { speech.startListening(intent) }.onFailure {
+                isListening = false
+                runCatching { speech.cancel() }
+                if (isContinuousMode) scheduleRestartIfContinuous(700L)
+                else onFailure("Mic start nahi ho paaya")
+            }
         }
     }
 
     fun stopContinuousListening() {
         isContinuousMode = false
-        mainHandler.removeCallbacks(restartRunnable)
-        runCatching {
-            recognizer?.stopListening()
-            recognizer?.cancel()
-        }
+        pauseListening()
     }
 
     /** Tap-to-interrupt: immediately stops TTS/ElevenLabs playback without ending the app session. */
@@ -217,11 +257,8 @@ class VoiceManager(
         activeBaseId = ""
         isContinuousMode = false
         isSpeaking = false
+        pauseListening()
         mainHandler.removeCallbacksAndMessages(null)
-        runCatching {
-            recognizer?.stopListening()
-            recognizer?.cancel()
-        }
         runCatching { externalSynthesizer?.stop() }
         runCatching { tts?.stop() }
     }
@@ -232,7 +269,7 @@ class VoiceManager(
         val clean = cleanForTts(parsed.cleanText)
         if (clean.isEmpty()) {
             isSpeaking = false
-            onSpeakingDone()
+            mainHandler.post { onSpeakingDone() }
             return
         }
         // Cleanly stop any previous TTS / ElevenLabs buffer before starting the next response
@@ -244,18 +281,13 @@ class VoiceManager(
         val ext = externalSynthesizer
         if (ext != null) {
             isSpeaking = true
-            mainHandler.removeCallbacks(restartRunnable)
-            mainHandler.post {
-                runCatching {
-                    recognizer?.stopListening()
-                    recognizer?.cancel()
-                }
-            }
+            pauseListening()
             ext.speak(
                 text = clean,
                 onStart = {
                     if (mySeq != speakSeq.get()) return@speak
                     isSpeaking = true
+                    pauseListening()
                     mainHandler.post { onSpeakingStart() }
                 },
                 onDone = {
@@ -263,7 +295,7 @@ class VoiceManager(
                     isSpeaking = false
                     mainHandler.post {
                         onSpeakingDone()
-                        scheduleRestartIfContinuous(350L)
+                        scheduleRestartIfContinuous(400L)
                     }
                 },
                 onError = {
@@ -283,7 +315,7 @@ class VoiceManager(
             isSpeaking = false
             mainHandler.post {
                 onSpeakingDone()
-                scheduleRestartIfContinuous(350L)
+                scheduleRestartIfContinuous(400L)
             }
             return
         }
@@ -291,20 +323,14 @@ class VoiceManager(
         LyraVoiceManager.applyEmotionTuning(engine, emotion, mood)
 
         isSpeaking = true
-        mainHandler.removeCallbacks(restartRunnable)
-        mainHandler.post {
-            runCatching {
-                recognizer?.stopListening()
-                recognizer?.cancel()
-            }
-        }
+        pauseListening()
         // Start speaking immediately on the first sentence chunk (low latency)
         val chunks = clean.split(Regex("(?<=[.!?।])\\s+")).map { it.trim() }.filter { it.isNotEmpty() }
         if (chunks.isEmpty()) {
             isSpeaking = false
             mainHandler.post {
                 onSpeakingDone()
-                scheduleRestartIfContinuous(350L)
+                scheduleRestartIfContinuous(400L)
             }
             return
         }
@@ -323,8 +349,9 @@ class VoiceManager(
         activeBaseId = ""
         isContinuousMode = false
         isSpeaking = false
+        isListening = false
         mainHandler.removeCallbacksAndMessages(null)
-        recognizer?.destroy()
+        runCatching { recognizer?.destroy() }
         externalSynthesizer?.stop()
         tts?.stop()
         tts?.shutdown()
