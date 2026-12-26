@@ -85,7 +85,7 @@ fun CreatorStudioDialog(
 
     fun copyToClipboard(label: String, text: String) {
         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        cm.setPrimaryClip(ClipData.newPlainText(label, EmotionParser.stripAllTags(text)))
+        cm.setPrimaryClip(ClipData.newPlainText(label, EmotionParser.stripEmotionTagsPreservingCode(text)))
         Toast.makeText(context, "Copied!", Toast.LENGTH_SHORT).show()
     }
 
@@ -97,7 +97,7 @@ fun CreatorStudioDialog(
                 Icon(Icons.Filled.VideoLibrary, contentDescription = null, tint = CreatorAccent, modifier = Modifier.size(20.dp))
                 Spacer(Modifier.width(8.dp))
                 Text(
-                    text = "YouTube Creator Suite",
+                    text = "Creator & Coder Suite",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
                     color = LyraText
@@ -132,7 +132,7 @@ fun CreatorStudioDialog(
                 }
 
                 if (activeTab == 0) {
-                    // Clean horizontal scrollable pill bar of all creator agents
+                    // Clean horizontal scrollable pill bar of all creator & coding agents
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -141,11 +141,12 @@ fun CreatorStudioDialog(
                     ) {
                         YouTubeAgent.entries.forEach { agent ->
                             val isSelected = agent == selectedAgent
+                            val accent = if (agent == YouTubeAgent.LYRA_CODER) LyraCyan else CreatorAccent
                             Surface(
                                 onClick = { onSelectAgent(agent) },
                                 shape = RoundedCornerShape(50),
-                                color = if (isSelected) CreatorAccent.copy(alpha = 0.22f) else CreatorCardBg,
-                                border = BorderStroke(1.dp, if (isSelected) CreatorAccent else LyraSurfaceVariant)
+                                color = if (isSelected) accent.copy(alpha = 0.22f) else CreatorCardBg,
+                                border = BorderStroke(1.dp, if (isSelected) accent else LyraSurfaceVariant)
                             ) {
                                 Text(
                                     text = "${agent.emoji} ${agent.badge}",
@@ -173,11 +174,12 @@ fun CreatorStudioDialog(
                         maxLines = 4
                     )
 
+                    val runBtnColor = if (selectedAgent == YouTubeAgent.LYRA_CODER) Color(0xFF0EA5E9) else CreatorAccent
                     Button(
                         onClick = { onGenerate(selectedAgent, promptDraft) },
                         enabled = !loading,
                         modifier = Modifier.fillMaxWidth(),
-                        colors = ButtonDefaults.buttonColors(containerColor = CreatorAccent, contentColor = Color.White)
+                        colors = ButtonDefaults.buttonColors(containerColor = runBtnColor, contentColor = Color.White)
                     ) {
                         if (loading) {
                             CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = Color.White)
@@ -188,19 +190,19 @@ fun CreatorStudioDialog(
                         }
                     }
 
-                    val cleanOutput = remember(output) { EmotionParser.stripAllTags(output) }
+                    val cleanOutput = remember(output) { EmotionParser.stripEmotionTagsPreservingCode(output) }
                     if (cleanOutput.isNotBlank()) {
                         Surface(
                             modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(12.dp),
                             color = CreatorCardBg,
-                            border = BorderStroke(1.dp, CreatorAccent.copy(alpha = 0.45f))
+                            border = BorderStroke(1.dp, runBtnColor.copy(alpha = 0.45f))
                         ) {
                             Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text(
+                                FormattedMessageContent(
                                     text = cleanOutput,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = LyraText
+                                    proseStyle = MaterialTheme.typography.bodySmall,
+                                    proseColor = LyraText
                                 )
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
@@ -208,7 +210,7 @@ fun CreatorStudioDialog(
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     OutlinedButton(
-                                        onClick = { onSpeakSummary(lastSummary.ifBlank { cleanOutput }) },
+                                        onClick = { onSpeakSummary(lastSummary.ifBlank { EmotionParser.stripForSpeech(cleanOutput) }) },
                                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
                                         modifier = Modifier.height(30.dp)
                                     ) {
@@ -249,7 +251,7 @@ fun CreatorStudioDialog(
                             color = CreatorCardBg
                         ) {
                             Text(
-                                text = "Abhi koi draft saved nahi hai. Scripts, calendars aur edit plans generate karke yahan offline save rakho!",
+                                text = "Abhi koi draft saved nahi hai. Scripts, code snippets, calendars aur edit plans generate karke yahan offline save rakho!",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = LyraMuted,
                                 modifier = Modifier.padding(14.dp)
@@ -260,24 +262,26 @@ fun CreatorStudioDialog(
                         drafts.forEach { draft ->
                             val isExpanded = expandedDraftId == draft.id
                             val agent = YouTubeAgent.fromId(draft.agentId)
+                            val badgeAccent = if (agent == YouTubeAgent.LYRA_CODER) LyraCyan else CreatorAccent
+                            val preservedContent = remember(draft.content) { EmotionParser.stripEmotionTagsPreservingCode(draft.content) }
                             Surface(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clickable { expandedDraftId = if (isExpanded) null else draft.id },
                                 shape = RoundedCornerShape(12.dp),
                                 color = CreatorCardBg,
-                                border = BorderStroke(1.dp, if (isExpanded) CreatorAccent.copy(alpha = 0.6f) else LyraSurfaceVariant)
+                                border = BorderStroke(1.dp, if (isExpanded) badgeAccent.copy(alpha = 0.6f) else LyraSurfaceVariant)
                             ) {
                                 Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         Surface(
                                             shape = RoundedCornerShape(50),
-                                            color = CreatorAccent.copy(alpha = 0.2f)
+                                            color = badgeAccent.copy(alpha = 0.2f)
                                         ) {
                                             Text(
                                                 text = "${agent.emoji} ${draft.agentBadge}",
                                                 style = MaterialTheme.typography.labelSmall,
-                                                color = CreatorAccent,
+                                                color = badgeAccent,
                                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
                                             )
                                         }
@@ -303,25 +307,31 @@ fun CreatorStudioDialog(
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
-                                    Text(
-                                        text = EmotionParser.stripAllTags(draft.content),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = LyraMuted,
-                                        maxLines = if (isExpanded) Int.MAX_VALUE else 2,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
                                     if (isExpanded) {
+                                        FormattedMessageContent(
+                                            text = preservedContent,
+                                            proseStyle = MaterialTheme.typography.bodySmall,
+                                            proseColor = LyraMuted
+                                        )
                                         Row(
                                             modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
                                             horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)
                                         ) {
-                                            TextButton(onClick = { onSpeakSummary(draft.content) }) {
+                                            TextButton(onClick = { onSpeakSummary(EmotionParser.stripForSpeech(preservedContent)) }) {
                                                 Text("Speak", color = LyraCyan, style = MaterialTheme.typography.labelSmall)
                                             }
-                                            TextButton(onClick = { copyToClipboard(draft.title, draft.content) }) {
+                                            TextButton(onClick = { copyToClipboard(draft.title, preservedContent) }) {
                                                 Text("Copy", color = LyraText, style = MaterialTheme.typography.labelSmall)
                                             }
                                         }
+                                    } else {
+                                        Text(
+                                            text = EmotionParser.stripAllTags(draft.content),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = LyraMuted,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
                                     }
                                 }
                             }

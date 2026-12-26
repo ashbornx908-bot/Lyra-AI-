@@ -670,7 +670,7 @@ Reply ONLY as a JSON array with objects: [{"q":"short question","options":["A","
     }
 
     fun saveCreatorDraft(agent: YouTubeAgent, title: String, content: String) {
-        val clean = EmotionParser.stripAllTags(content)
+        val clean = EmotionParser.stripEmotionTagsPreservingCode(content)
         if (clean.isBlank()) return
         _creatorDrafts.value = localStore.addCreatorDraft(agent, title, clean)
         _notice.value = "${agent.badge} draft saved!"
@@ -681,7 +681,7 @@ Reply ONLY as a JSON array with objects: [{"q":"short question","options":["A","
     }
 
     fun speakCreatorSummary(text: String) {
-        val clean = EmotionParser.stripAllTags(text)
+        val clean = EmotionParser.stripForSpeech(text)
         if (clean.isBlank()) return
         val spoken = if (clean.length > 180) {
             clean.lineSequence().firstOrNull { it.trim().length > 10 }?.take(170) ?: clean.take(170)

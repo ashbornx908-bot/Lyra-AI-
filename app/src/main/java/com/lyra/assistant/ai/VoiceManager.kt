@@ -313,9 +313,7 @@ class VoiceManager(
     }
 
     private fun cleanForTts(raw: String): String {
-        val stripped = raw
-            .replace(Regex("""\[[^\]]*\]"""), "")
-            .replace(Regex("""[*#`_~>]"""), "")
+        val stripped = EmotionParser.stripForSpeech(raw)
         val sb = StringBuilder(stripped.length)
         var i = 0
         while (i < stripped.length) {

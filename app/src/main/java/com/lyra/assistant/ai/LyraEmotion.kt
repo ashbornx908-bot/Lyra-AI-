@@ -135,10 +135,51 @@ data class ParsedEmotionReply(
 object EmotionParser {
     private val LEADING_TAG_REGEX = Regex("""^\s*\*{0,2}\[([A-Za-z_]+)\]\*{0,2}\s*""")
     private val STRICT_BRACKET_REGEX = Regex("""\[.*?\]\s*""")
+    private val CODE_BLOCK_REGEX = Regex("""```[\s\S]*?```""")
+    private val EMOTION_TAG_ONLY_REGEX = Regex("""\[(?:HAPPY|THINKING|CARING|PLAYFUL|SERIOUS|SURPRISED|NEUTRAL|EXCITED|CALM|WARM|CURIOUS|SAD|ANGRY|PROUD)\]""", RegexOption.IGNORE_CASE)
 
-    /** Strictly removes ALL bracketed tags like [PLAYFUL], [HAPPY], etc. */
+    /** Strictly removes ALL bracketed tags like [PLAYFUL], [HAPPY], etc. (for single-line labels/captions). */
     fun stripAllTags(raw: String): String =
         raw.replace(STRICT_BRACKET_REGEX, "")
+            .replace(Regex("""\s+"""), " ")
+            .trim()
+
+    /**
+     * Strips emotion/bracketed tags from prose while preserving fenced Markdown code blocks
+     * (exact newlines, indentation, array indexing `[0]`, lists `[1, 2]`).
+     */
+    fun stripEmotionTagsPreservingCode(raw: String): String {
+        val withoutLeading = raw.replaceFirst(LEADING_TAG_REGEX, "")
+        if (!withoutLeading.contains("```")) {
+            return withoutLeading
+                .replace(STRICT_BRACKET_REGEX, "")
+                .replace(Regex("""[ \t]+"""), " ")
+                .replace(Regex("""\n{3,}"""), "\n\n")
+                .trim()
+        }
+        val result = StringBuilder()
+        var cursor = 0
+        for (match in CODE_BLOCK_REGEX.findAll(withoutLeading)) {
+            val prose = withoutLeading.substring(cursor, match.range.first)
+                .replace(EMOTION_TAG_ONLY_REGEX, "")
+                .replace(Regex("""[ \t]+"""), " ")
+            result.append(prose)
+            result.append(match.value)
+            cursor = match.range.last + 1
+        }
+        val tail = withoutLeading.substring(cursor)
+            .replace(EMOTION_TAG_ONLY_REGEX, "")
+            .replace(Regex("""[ \t]+"""), " ")
+        result.append(tail)
+        return result.toString().replace(Regex("""\n{3,}"""), "\n\n").trim()
+    }
+
+    /** Strips fenced code blocks, bracketed emotion tags, markdown, and syntax symbols before TTS. */
+    fun stripForSpeech(raw: String): String =
+        raw.replace(CODE_BLOCK_REGEX, " ")
+            .replace(Regex("""`[^`]*`"""), " ")
+            .replace(STRICT_BRACKET_REGEX, " ")
+            .replace(Regex("""[*#`_~<>{}|\\]"""), " ")
             .replace(Regex("""\s+"""), " ")
             .trim()
 
@@ -150,7 +191,11 @@ object EmotionParser {
         } else {
             LyraEmotion.NEUTRAL
         }
-        val clean = stripAllTags(trimmed)
+        val clean = if (trimmed.contains("```")) {
+            stripEmotionTagsPreservingCode(trimmed)
+        } else {
+            stripAllTags(trimmed)
+        }
         return ParsedEmotionReply(emotion = emotion, cleanText = clean)
     }
 }

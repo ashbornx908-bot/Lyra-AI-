@@ -200,11 +200,9 @@ class ElevenLabsSynthesizer(private val context: Context) : SpeechSynthesizer {
         }
     }
 
-    /** Strips emotion tags ([...]), markdown (*, #, `, _), and emojis/symbols for clean spoken audio. */
+    /** Strips code blocks, emotion tags ([...]), markdown, syntax symbols, and emojis for clean spoken audio. */
     private fun sanitizeForElevenLabs(raw: String): String {
-        val stripped = raw
-            .replace(Regex("""\[[^\]]*\]"""), "")
-            .replace(Regex("""[*#`_~>]"""), "")
+        val stripped = com.lyra.assistant.ai.EmotionParser.stripForSpeech(raw)
         val sb = StringBuilder(stripped.length)
         var i = 0
         while (i < stripped.length) {

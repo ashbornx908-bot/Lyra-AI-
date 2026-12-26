@@ -411,7 +411,7 @@ fun LyraDashboardScreen(
             modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            val cleanReply = remember(lastReply) { EmotionParser.stripAllTags(lastReply) }
+            val cleanReply = remember(lastReply) { EmotionParser.stripEmotionTagsPreservingCode(lastReply) }
             if (cleanReply.isNotBlank()) {
                 ReplyCard(
                     text = cleanReply,
@@ -947,23 +947,10 @@ private fun ReplyCard(
     agent: YouTubeAgent? = null,
     onSaveDraft: (() -> Unit)? = null
 ) {
-    val formatted = remember(text) {
-        buildAnnotatedString {
-            var cursor = 0
-            while (cursor < text.length) {
-                val start = text.indexOf("**", cursor)
-                if (start < 0) { append(text.substring(cursor)); break }
-                val end = text.indexOf("**", start + 2)
-                if (end < 0) { append(text.substring(cursor)); break }
-                append(text.substring(cursor, start))
-                withStyle(SpanStyle(fontWeight = FontWeight.Bold)) {
-                    append(text.substring(start + 2, end))
-                }
-                cursor = end + 2
-            }
-        }
-    }
-    val borderColor = if (agent != null) Color(0xFFFF4F6D).copy(alpha = 0.6f) else emotion.primaryColor.copy(alpha = 0.55f)
+    val isCoder = agent == YouTubeAgent.LYRA_CODER
+    val badgeAccent = if (isCoder) LyraCyan else Color(0xFFFF4F6D)
+    val badgeTextColor = if (isCoder) LyraCyan else Color(0xFFFF8FA3)
+    val borderColor = if (agent != null) badgeAccent.copy(alpha = 0.6f) else emotion.primaryColor.copy(alpha = 0.55f)
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(16.dp),
@@ -986,14 +973,14 @@ private fun ReplyCard(
                 ) {
                     Surface(
                         shape = RoundedCornerShape(50),
-                        color = Color(0x33FF4F6D),
-                        border = BorderStroke(0.8.dp, Color(0x99FF4F6D))
+                        color = badgeAccent.copy(alpha = 0.2f),
+                        border = BorderStroke(0.8.dp, badgeAccent.copy(alpha = 0.6f))
                     ) {
                         Text(
                             text = "${agent.emoji} ${agent.badge}",
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.SemiBold,
-                            color = Color(0xFFFF8FA3),
+                            color = badgeTextColor,
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
                         )
                     }
@@ -1010,7 +997,11 @@ private fun ReplyCard(
                     }
                 }
             }
-            Text(text = formatted, style = MaterialTheme.typography.bodyLarge, color = LyraText)
+            FormattedMessageContent(
+                text = text,
+                proseStyle = MaterialTheme.typography.bodyLarge,
+                proseColor = LyraText
+            )
         }
     }
 }
@@ -1180,7 +1171,7 @@ private fun SettingsDialog(
                 ) {
                     Icon(Icons.Filled.VideoLibrary, contentDescription = null, tint = Color(0xFFFF4F6D), modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
-                    Text("YouTube Creator Suite (11 Agents)", color = LyraText)
+                    Text("Creator & Coder Suite (${YouTubeAgent.entries.size} Agents)", color = LyraText)
                 }
                 Spacer(Modifier.height(10.dp))
                 Surface(

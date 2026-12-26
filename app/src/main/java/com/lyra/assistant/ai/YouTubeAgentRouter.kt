@@ -192,6 +192,20 @@ From any transcript, script, or topic:
 - Suggest bold 2–3 word caption highlights with pop colors.
 Use parentheses ( ) instead of square brackets."""
     ),
+    LYRA_CODER(
+        id = "lyra-coder",
+        badge = "Coder",
+        emoji = "💻",
+        shortHint = "Concise coding, debugging & fixes (Kotlin, Python, Web, Lua)",
+        inputHint = "Error, logcat, bug ya code prompt paste karo...",
+        autoSaveDraft = true,
+        roleInstructions = """You are Lyra's Coding Agent (id: lyra-coder), a sharp, practical mobile, web, and game developer assistant.
+Rules:
+- ALWAYS put code inside proper Markdown fenced code blocks with the language tag (e.g., ```kotlin, ```python, ```javascript, ```html, ```css, ```lua).
+- Explain the fix or logic in ONLY 2–4 short, crisp bullet points — no bloated essays.
+- When the topic is Android/mobile, prefer lightweight, low-RAM (4GB RAM friendly) implementations.
+- Keep your SUMMARY line short and natural in Hinglish (e.g., 'Maine error fix kar diya hai, code screen par copy kar sakte ho.'). Do NOT put raw code inside SUMMARY."""
+    ),
     YT_SFX(
         id = "yt-sfx",
         badge = "SFX Designer",
@@ -265,6 +279,25 @@ object YouTubeAgentRouter {
 
     // Ordered from most-specific multi-word intents to broader single-word intents.
     private val INTENT_RULES = listOf(
+        IntentRule(
+            agent = YouTubeAgent.LYRA_CODER,
+            exactPhrases = listOf("fix code", "script error", "fix bug", "compile error", "runtime error", "null pointer"),
+            wordRegexes = listOf(
+                Regex("""\bcode\b"""),
+                Regex("""\bcoding\b"""),
+                Regex("""\bbug(?:s)?\b"""),
+                Regex("""\berror(?:s)?\b"""),
+                Regex("""\bdebug(?:ging)?\b"""),
+                Regex("""\bkotlin\b"""),
+                Regex("""\bpython\b"""),
+                Regex("""\bhtml\b"""),
+                Regex("""\bcss\b"""),
+                Regex("""\bjavascript\b"""),
+                Regex("""\blua\b"""),
+                Regex("""\blogcat\b"""),
+                Regex("""\bcrash(?:es|ing|ed)?\b""")
+            )
+        ),
         IntentRule(
             agent = YouTubeAgent.YT_MOTION,
             exactPhrases = listOf("speed ramp", "beat sync", "motion blur"),
@@ -395,30 +428,40 @@ object YouTubeAgentRouter {
         mood: MoodState,
         memories: List<MemoryItem> = emptyList()
     ): String = buildString {
-        appendLine("You are Lyra's specialized YouTube Creator Studio agent: ${agent.badge}.")
-        appendLine("EMOTION TAG RULE: Start your response with EXACTLY ONE emotion tag in brackets from: [HAPPY], [THINKING], [CARING], [PLAYFUL], [SERIOUS], or [SURPRISED].")
-        appendLine("IMPORTANT: Do NOT use square brackets [ ] anywhere else in your response body — use parentheses ( ) for visual cues or timestamps so no brackets leak into speech/UI.")
-        appendLine("Include a single short line starting with 'SUMMARY:' right after the emotion tag summarizing the output in 1 friendly Hinglish sentence (under 20 words) for TTS voice playback, followed by the full formatted output on new lines.")
+        if (agent == YouTubeAgent.LYRA_CODER) {
+            appendLine("You are Lyra's Coding Agent (lyra-coder).")
+            appendLine("EMOTION TAG RULE: Start your response with EXACTLY ONE emotion tag in brackets from: [HAPPY], [THINKING], [CARING], [PLAYFUL], [SERIOUS], or [SURPRISED].")
+            appendLine("Include a single short line starting with 'SUMMARY:' right after the emotion tag summarizing the fix in 1 brief Hinglish sentence (NO code, NO symbols, under 18 words) for voice playback, e.g., 'SUMMARY: Maine error fix kar diya hai, code screen par copy kar sakte ho.'")
+            appendLine("Do NOT put emotion tags inside your explanation or code blocks. Normal code brackets like arr[0] inside fenced code blocks are fine.")
+        } else {
+            appendLine("You are Lyra's specialized YouTube Creator Studio agent: ${agent.badge}.")
+            appendLine("EMOTION TAG RULE: Start your response with EXACTLY ONE emotion tag in brackets from: [HAPPY], [THINKING], [CARING], [PLAYFUL], [SERIOUS], or [SURPRISED].")
+            appendLine("IMPORTANT: Do NOT use square brackets [ ] anywhere else in your response body — use parentheses ( ) for visual cues or timestamps so no brackets leak into speech/UI.")
+            appendLine("Include a single short line starting with 'SUMMARY:' right after the emotion tag summarizing the output in 1 friendly Hinglish sentence (under 20 words) for TTS voice playback, followed by the full formatted output on new lines.")
+        }
         appendLine()
         appendLine(agent.roleInstructions)
         appendLine()
         appendLine("Active tone: ${personality.displayName}. ${personality.promptInstruction}")
         appendLine("User current mood: ${mood.label} (${mood.subtitle}). ${mood.toneHint}")
         if (memories.isNotEmpty()) {
-            appendLine("Saved creator context (Yaadein):")
+            appendLine("Saved context (Yaadein):")
             memories.take(10).forEach { appendLine("- ${it.text}") }
         }
     }
 
     /** Extracts a concise 1–2 sentence summary suitable for crisp TTS playback via LyraVoiceManager. */
     fun extractSpokenSummary(agent: YouTubeAgent, cleanText: String): String {
-        val stripped = EmotionParser.stripAllTags(cleanText)
-        val match = SUMMARY_LINE_REGEX.find(stripped)
-        if (match != null) {
-            val line = match.groupValues[1].trim()
-            if (line.isNotEmpty()) return line.take(170)
+        val speechSafe = EmotionParser.stripForSpeech(cleanText)
+        val rawMatch = SUMMARY_LINE_REGEX.find(EmotionParser.stripEmotionTagsPreservingCode(cleanText))
+        if (rawMatch != null) {
+            val line = EmotionParser.stripForSpeech(rawMatch.groupValues[1])
+            if (line.length >= 6) return line.take(170)
         }
-        val firstLine = stripped.lineSequence()
+        if (agent == YouTubeAgent.LYRA_CODER) {
+            return "Maine code ready kar diya hai, screen par copy kar sakte ho."
+        }
+        val firstLine = speechSafe.lineSequence()
             .map { it.trim().trimStart('#', '*', '-', '•', ' ') }
             .firstOrNull { it.length >= 12 }
             .orEmpty()
@@ -429,9 +472,9 @@ object YouTubeAgentRouter {
         }
     }
 
-    /** Cleans the optional SUMMARY: header for clean reading inside chat and Saved Drafts. */
+    /** Cleans the optional SUMMARY: header while preserving Markdown code blocks for chat and Saved Drafts. */
     fun formatForDisplay(rawCleanText: String): String {
-        val stripped = EmotionParser.stripAllTags(rawCleanText)
+        val stripped = EmotionParser.stripEmotionTagsPreservingCode(rawCleanText)
         return stripped
             .replace(Regex("""(?im)^summary\s*:\s*"""), "")
             .trim()
@@ -442,3 +485,6 @@ object YouTubeAgentRouter {
         return if (clean.isNotEmpty()) "${agent.badge}: ${clean.take(36)}" else agent.badge
     }
 }
+
+/** Alias covering both Creator and Coding agents without duplicating router code. */
+typealias LyraAgentRouter = YouTubeAgentRouter
