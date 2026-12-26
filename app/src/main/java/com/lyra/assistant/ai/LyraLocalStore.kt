@@ -82,6 +82,30 @@ enum class LyraPersonality(
     }
 }
 
+enum class FocusMode(
+    val id: String,
+    val label: String,
+    val emoji: String,
+    val promptInstruction: String
+) {
+    STUDY(
+        id = "study",
+        label = "Study",
+        emoji = "📚",
+        promptInstruction = "FOCUS MODE: STUDY. Give concise, distraction-free, exam-ready answers with key formulas, bullet points, and clear step-by-step explanations. Skip unnecessary hype or tangents."
+    ),
+    CREATOR(
+        id = "creator",
+        label = "Creator",
+        emoji = "🎬",
+        promptInstruction = "FOCUS MODE: CREATOR. Prioritize scroll-stopping hooks, YouTube/Shorts scripts, viral content ideas, mobile edit blueprints, pacing, and channel growth strategy."
+    );
+
+    companion object {
+        fun fromId(id: String?): FocusMode = entries.firstOrNull { it.id == id } ?: STUDY
+    }
+}
+
 data class MemoryItem(
     val id: String = UUID.randomUUID().toString(),
     val text: String,
@@ -127,6 +151,14 @@ class LyraLocalStore(context: Context) {
 
     fun setPersonality(personality: LyraPersonality) {
         prefs.edit().putString(KEY_PERSONALITY, personality.id).apply()
+    }
+
+    // --- Focus Mode (Study vs Creator) ---
+    fun getFocusMode(): FocusMode =
+        FocusMode.fromId(prefs.getString(KEY_FOCUS_MODE, null))
+
+    fun setFocusMode(mode: FocusMode) {
+        prefs.edit().putString(KEY_FOCUS_MODE, mode.id).apply()
     }
 
     // --- Aaj (Daily Summary) ---
@@ -414,6 +446,7 @@ class LyraLocalStore(context: Context) {
         private const val PREFS_NAME = "lyra_local_data"
         private const val KEY_MOOD = "mood_state"
         private const val KEY_PERSONALITY = "personality_id"
+        private const val KEY_FOCUS_MODE = "focus_mode_id"
         private const val KEY_STUDY_TARGET = "aaj_study_target"
         private const val KEY_REMINDERS = "aaj_reminders"
         private const val KEY_AAJ_TASKS = "aaj_tasks_json"

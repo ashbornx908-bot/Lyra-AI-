@@ -145,7 +145,7 @@ object CapabilityRegistry {
             matches = { q ->
                 q.contains("flashlight") || q.contains("torch") || q.contains("light ")
             },
-            execute = { ctx, q -> toggleFlashlight(ctx, q) }
+            execute = { ctx, q -> LyraDeviceController.toggleTorch(ctx, q) }
         ),
 
         // #46 DND quick panel

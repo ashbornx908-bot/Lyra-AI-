@@ -1,5 +1,6 @@
 package com.lyra.assistant.ui
 
+import com.lyra.assistant.ai.FocusMode
 import com.lyra.assistant.ai.LyraEmotion
 import com.lyra.assistant.ai.LyraPersonality
 import com.lyra.assistant.ai.MoodState
@@ -11,6 +12,7 @@ object LyraOverlayBus {
     val emotion = MutableStateFlow(LyraEmotion.NEUTRAL)
     val mood = MutableStateFlow(MoodState.BADHIYA)
     val personality = MutableStateFlow(LyraPersonality.FRIENDLY_HINGLISH)
+    val focusMode = MutableStateFlow(FocusMode.STUDY)
     val running = MutableStateFlow(false)
     val wakeWordRunning = MutableStateFlow(false)
     val appMicActive = MutableStateFlow(false)

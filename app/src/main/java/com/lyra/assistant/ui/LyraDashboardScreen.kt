@@ -64,6 +64,7 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import com.lyra.assistant.R
 import com.lyra.assistant.actions.LyraAccessibilityService
 import com.lyra.assistant.ai.EmotionParser
+import com.lyra.assistant.ai.FocusMode
 import com.lyra.assistant.ai.LyraEmotion
 import com.lyra.assistant.ai.LyraPersonality
 import com.lyra.assistant.ai.MoodState
@@ -120,6 +121,7 @@ fun LyraDashboardScreen(
     val emotion by vm.emotion.collectAsState()
     val mood by vm.mood.collectAsState()
     val personality by vm.personality.collectAsState()
+    val focusMode by vm.focusMode.collectAsState()
     val weather by vm.weather.collectAsState()
     val memories by vm.memories.collectAsState()
     val journalEntries by vm.journalEntries.collectAsState()
@@ -322,7 +324,12 @@ fun LyraDashboardScreen(
     Column(
         modifier = Modifier.fillMaxSize().imePadding()
     ) {
-        TopBar(onMenuClick = { showSettings = true }, onBellClick = onBellClick)
+        TopBar(
+            focusMode = focusMode,
+            onSelectFocusMode = vm::setFocusMode,
+            onMenuClick = { showSettings = true },
+            onBellClick = onBellClick
+        )
 
         Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 2.dp),
@@ -691,19 +698,67 @@ fun greetingFor(hour: Int): String = when {
 }
 
 @Composable
-private fun TopBar(onMenuClick: () -> Unit, onBellClick: () -> Unit) {
+private fun TopBar(
+    focusMode: FocusMode,
+    onSelectFocusMode: (FocusMode) -> Unit,
+    onMenuClick: () -> Unit,
+    onBellClick: () -> Unit
+) {
     Row(
         modifier = Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 8.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
         IconButton(onClick = onMenuClick) { Icon(Icons.Filled.Menu, contentDescription = "Settings", tint = LyraText) }
-        Text(
-            text = "Lyra",
-            style = MaterialTheme.typography.headlineSmall.copy(brush = Brush.horizontalGradient(listOf(LyraCyan, LyraPurple))),
-            fontWeight = FontWeight.Bold
-        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(
+                text = "Lyra",
+                style = MaterialTheme.typography.titleLarge.copy(brush = Brush.horizontalGradient(listOf(LyraCyan, LyraPurple))),
+                fontWeight = FontWeight.Bold
+            )
+            FocusModeTogglePill(selected = focusMode, onSelect = onSelectFocusMode)
+        }
         IconButton(onClick = onBellClick) { Icon(Icons.Filled.Notifications, contentDescription = "Notifications", tint = LyraText) }
+    }
+}
+
+@Composable
+private fun FocusModeTogglePill(
+    selected: FocusMode,
+    onSelect: (FocusMode) -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(50),
+        color = Color(0xCC0D111A),
+        border = BorderStroke(1.dp, LyraSurfaceVariant)
+    ) {
+        Row(
+            modifier = Modifier.padding(2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            FocusMode.entries.forEach { mode ->
+                val isActive = mode == selected
+                val activeColor = if (mode == FocusMode.STUDY) Color(0xFF4ADE80) else Color(0xFFFF4F6D)
+                Surface(
+                    onClick = { onSelect(mode) },
+                    shape = RoundedCornerShape(50),
+                    color = if (isActive) activeColor.copy(alpha = 0.22f) else Color.Transparent,
+                    border = if (isActive) BorderStroke(0.8.dp, activeColor.copy(alpha = 0.7f)) else null
+                ) {
+                    Text(
+                        text = mode.label,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = if (isActive) FontWeight.Bold else FontWeight.Medium,
+                        color = if (isActive) activeColor else LyraMuted,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                    )
+                }
+            }
+        }
     }
 }
 

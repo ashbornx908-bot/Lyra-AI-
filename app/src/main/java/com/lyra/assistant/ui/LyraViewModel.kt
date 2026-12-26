@@ -12,6 +12,7 @@ import com.lyra.assistant.actions.ScreenAgent
 import com.lyra.assistant.ai.AajTask
 import com.lyra.assistant.ai.ApiKeyStore
 import com.lyra.assistant.ai.EmotionParser
+import com.lyra.assistant.ai.FocusMode
 import com.lyra.assistant.ai.CreatorDraft
 import com.lyra.assistant.ai.GeminiClient
 import com.lyra.assistant.ai.GeminiReply
@@ -63,6 +64,9 @@ class LyraViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _personality = MutableStateFlow(localStore.getPersonality())
     val personality: StateFlow<LyraPersonality> = _personality.asStateFlow()
+
+    private val _focusMode = MutableStateFlow(localStore.getFocusMode())
+    val focusMode: StateFlow<FocusMode> = _focusMode.asStateFlow()
 
     private val _weather = MutableStateFlow<WeatherInfo?>(localStore.getCachedWeather())
     val weather: StateFlow<WeatherInfo?> = _weather.asStateFlow()
@@ -174,6 +178,7 @@ class LyraViewModel(application: Application) : AndroidViewModel(application) {
     init {
         LyraOverlayBus.mood.value = _mood.value
         LyraOverlayBus.personality.value = _personality.value
+        LyraOverlayBus.focusMode.value = _focusMode.value
         refreshWeather()
     }
 
@@ -298,6 +303,15 @@ class LyraViewModel(application: Application) : AndroidViewModel(application) {
         LyraOverlayBus.personality.value = p
         localStore.setPersonality(p)
         _notice.value = "Tone switched: ${p.displayName}"
+    }
+
+    // --- Focus Mode (Study vs Creator) ---
+    fun setFocusMode(mode: FocusMode) {
+        if (_focusMode.value == mode) return
+        _focusMode.value = mode
+        LyraOverlayBus.focusMode.value = mode
+        localStore.setFocusMode(mode)
+        _notice.value = "${mode.emoji} ${mode.label} Mode ON"
     }
 
     // --- Aaj (Daily Summary) ---
@@ -565,10 +579,12 @@ Reply ONLY as a JSON array with objects: [{"q":"short question","options":["A","
             client = GeminiClient(key),
             tools = toolExecutor,
             extraContextProvider = {
+                val fm = _focusMode.value
                 val p = _personality.value
                 val m = _mood.value
                 val mems = _memories.value.take(15)
                 buildString {
+                    appendLine(fm.promptInstruction)
                     appendLine("Active personality: ${p.displayName}. ${p.promptInstruction}")
                     appendLine("User current mood: ${m.label} (${m.subtitle}). ${m.toneHint}")
                     if (mems.isNotEmpty()) {
@@ -715,7 +731,8 @@ Reply ONLY as a JSON array with objects: [{"q":"short question","options":["A","
                     agent = agent,
                     personality = _personality.value,
                     mood = _mood.value,
-                    memories = _memories.value
+                    memories = _memories.value,
+                    focusMode = _focusMode.value
                 )
                 val contents = listOf(
                     JSONObject().put("role", "user").put("parts", JSONArray().put(JSONObject().put("text", cleanPrompt)))
@@ -774,7 +791,8 @@ Reply ONLY as a JSON array with objects: [{"q":"short question","options":["A","
                     agent = agent,
                     personality = _personality.value,
                     mood = _mood.value,
-                    memories = _memories.value
+                    memories = _memories.value,
+                    focusMode = _focusMode.value
                 )
                 val contents = listOf(
                     JSONObject().put("role", "user").put("parts", JSONArray().put(JSONObject().put("text", userText)))

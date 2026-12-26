@@ -775,10 +775,12 @@ class LyraOverlayService : Service() {
                 client = GeminiClient(key),
                 tools = tools,
                 extraContextProvider = {
+                    val focusMode = LyraOverlayBus.focusMode.value
                     val personality = LyraOverlayBus.personality.value
                     val mood = LyraOverlayBus.mood.value
                     val memories = store.loadMemories().take(15)
                     buildString {
+                        appendLine(focusMode.promptInstruction)
                         appendLine("Active personality: ${personality.displayName}. ${personality.promptInstruction}")
                         appendLine("User current mood: ${mood.label} (${mood.subtitle}). ${mood.toneHint}")
                         if (memories.isNotEmpty()) {
@@ -860,7 +862,8 @@ class LyraOverlayService : Service() {
                         agent = ytAgent,
                         personality = LyraOverlayBus.personality.value,
                         mood = LyraOverlayBus.mood.value,
-                        memories = store.loadMemories()
+                        memories = store.loadMemories(),
+                        focusMode = LyraOverlayBus.focusMode.value
                     )
                     val contents = listOf(
                         org.json.JSONObject()

@@ -249,6 +249,64 @@ Output:
 - Sharp Hinglish/English reaction cutaways and 1-line roast text overlays
 - Snappy cut pacing tips (0.4–1.2s) for higher comments and replays.
 Use parentheses ( ) instead of square brackets."""
+    ),
+    YT_HOOK_FIX(
+        id = "yt-hook-fix",
+        badge = "Hook Fix",
+        emoji = "🪝",
+        shortHint = "Rewrite weak openings into 3 high-retention hooks with visual cues",
+        inputHint = "Apna weak opening line ya topic paste karo...",
+        autoSaveDraft = true,
+        roleInstructions = """You are Lyra's Hook Fix specialist (id: yt-hook-fix), focused strictly on the first 3 seconds.
+Rewrite the user's weak opening into 3 high-retention hook options:
+For EACH hook give:
+- Spoken opening line (punchy, scroll-stopping, zero fluff)
+- Visual cue (action, camera angle, zoom, or prop in the first 3s)
+- Text-on-screen cue (2–5 bold words).
+Keep formatting crisp. Use parentheses ( ) instead of square brackets."""
+    ),
+    YT_RETENTION(
+        id = "yt-retention",
+        badge = "Retention Fix",
+        emoji = "📈",
+        shortHint = "Audit scripts for slow spots & add exact pattern interrupts",
+        inputHint = "Script paste karo slow spots aur pattern interrupts ke liye...",
+        autoSaveDraft = true,
+        roleInstructions = """You are Lyra's Retention & Pacing specialist (id: yt-retention).
+Audit the script/idea for boring or slow drop-off spots and output:
+- Weak/slow zones flagged with why viewers swipe away
+- Exact pattern interrupts (zoom-in %, B-roll swap, SFX hit, quick cut, text pop) every 2–5 seconds
+- Tighter rewritten lines for the slowest section.
+Keep it sharp and actionable. Use parentheses ( ) instead of square brackets."""
+    ),
+    YT_PACKAGING(
+        id = "yt-packaging",
+        badge = "Packaging",
+        emoji = "🎯",
+        shortHint = "5 title + thumbnail visual/text pairings built for high CTR",
+        inputHint = "Video topic likho 5 title + thumbnail pairings ke liye...",
+        autoSaveDraft = true,
+        roleInstructions = """You are Lyra's YouTube Packaging agent (id: yt-packaging).
+For the given topic, generate 5 distinct Title + Thumbnail pairings:
+For EACH pairing include:
+- Title (curiosity-driven, concise, under 60 chars)
+- Thumbnail visual concept (subject, expression, contrast, framing)
+- Thumbnail text overlay (max 2–4 bold words, complementary — never duplicate the title).
+Use parentheses ( ) instead of square brackets."""
+    ),
+    YT_SERIES(
+        id = "yt-series",
+        badge = "Series Planner",
+        emoji = "📺",
+        shortHint = "Turn 1 idea into a 3-part Shorts mini-series with cliffhangers",
+        inputHint = "1 video idea likho 3-part Shorts series banane ke liye...",
+        autoSaveDraft = true,
+        roleInstructions = """You are Lyra's Series & Repurposing planner (id: yt-series).
+Turn the user's single idea into a connected 3-part Shorts mini-series:
+- Part 1: Hook, core value/setup, and ending cliffhanger pulling viewers to Part 2
+- Part 2: Escalation/twist/payoff preview, and cliffhanger pulling viewers to Part 3
+- Part 3: Big payoff/conclusion, recap cue, and binge CTA to re-watch or subscribe.
+Include a short 1-line title for each part. Use parentheses ( ) instead of square brackets."""
     );
 
     companion object {
@@ -266,8 +324,8 @@ data class CreatorDraft(
 )
 
 /**
- * Lightweight, zero-overhead YouTube Creator Agent Router optimized for 4GB RAM Android.
- * Uses Lyra's existing Gemini client and dynamically swaps system prompts for all 16 skills.
+ * Lightweight, zero-overhead agent router optimized for 4GB RAM Android.
+ * Uses Lyra's existing Gemini client and dynamically swaps system prompts for all Creator & Coding skills.
  */
 object YouTubeAgentRouter {
 
@@ -296,6 +354,37 @@ object YouTubeAgentRouter {
                 Regex("""\blua\b"""),
                 Regex("""\blogcat\b"""),
                 Regex("""\bcrash(?:es|ing|ed)?\b""")
+            )
+        ),
+        IntentRule(
+            agent = YouTubeAgent.YT_HOOK_FIX,
+            exactPhrases = listOf("hook fix", "first 3 seconds", "fix hook", "weak opening"),
+            wordRegexes = listOf(Regex("""\bopening\b"""))
+        ),
+        IntentRule(
+            agent = YouTubeAgent.YT_RETENTION,
+            exactPhrases = listOf("drop off", "drop-off", "boring parts", "slow spots"),
+            wordRegexes = listOf(
+                Regex("""\bretention\b"""),
+                Regex("""\bboring\b"""),
+                Regex("""\bpacing\b""")
+            )
+        ),
+        IntentRule(
+            agent = YouTubeAgent.YT_PACKAGING,
+            wordRegexes = listOf(
+                Regex("""\bpackaging\b"""),
+                Regex("""\btitle(?:s)?\b"""),
+                Regex("""\bthumbnail(?:s)?\b"""),
+                Regex("""\bctr\b""")
+            )
+        ),
+        IntentRule(
+            agent = YouTubeAgent.YT_SERIES,
+            exactPhrases = listOf("part 2", "mini series", "mini-series", "3 part", "3-part"),
+            wordRegexes = listOf(
+                Regex("""\bseries\b"""),
+                Regex("""\brepurpose(?:d|ing)?\b""")
             )
         ),
         IntentRule(
@@ -341,7 +430,7 @@ object YouTubeAgentRouter {
         ),
         IntentRule(
             agent = YouTubeAgent.YT_CLIPPER,
-            exactPhrases = listOf("shorts cut", "cut points", "jump cut", "repurpose"),
+            exactPhrases = listOf("shorts cut", "cut points", "jump cut"),
             wordRegexes = listOf(
                 Regex("""\bclip(?:ping|s|per)?\b"""),
                 Regex("""\btrim(?:ming)?\b""")
@@ -349,8 +438,7 @@ object YouTubeAgentRouter {
         ),
         IntentRule(
             agent = YouTubeAgent.RETENTION_AUDITOR,
-            exactPhrases = listOf("review script", "audit script", "script review", "drop off", "drop-off", "boring parts"),
-            wordRegexes = listOf(Regex("""\bretention\b"""))
+            exactPhrases = listOf("review script", "audit script", "script review")
         ),
         IntentRule(
             agent = YouTubeAgent.CONTENT_CALENDAR,
@@ -359,8 +447,7 @@ object YouTubeAgentRouter {
         ),
         IntentRule(
             agent = YouTubeAgent.TITLE_THUMBNAIL,
-            exactPhrases = listOf("title idea", "thumbnail idea", "high ctr", "clickbait"),
-            wordRegexes = listOf(Regex("""\btitle(?:s)?\b"""), Regex("""\bthumbnail(?:s)?\b"""), Regex("""\bctr\b"""))
+            exactPhrases = listOf("title idea", "thumbnail idea", "high ctr", "clickbait")
         ),
         IntentRule(
             agent = YouTubeAgent.SEO_DESCRIPTION,
@@ -374,7 +461,7 @@ object YouTubeAgentRouter {
         ),
         IntentRule(
             agent = YouTubeAgent.HOOK_OPTIMIZER,
-            exactPhrases = listOf("opening line", "better hook", "optimize hook", "scroll stopping", "first 3 seconds"),
+            exactPhrases = listOf("better hook", "optimize hook", "scroll stopping"),
             wordRegexes = listOf(Regex("""\bhook(?:s)?\b"""))
         ),
         IntentRule(
@@ -426,7 +513,8 @@ object YouTubeAgentRouter {
         agent: YouTubeAgent,
         personality: LyraPersonality,
         mood: MoodState,
-        memories: List<MemoryItem> = emptyList()
+        memories: List<MemoryItem> = emptyList(),
+        focusMode: FocusMode = FocusMode.STUDY
     ): String = buildString {
         if (agent == YouTubeAgent.LYRA_CODER) {
             appendLine("You are Lyra's Coding Agent (lyra-coder).")
@@ -442,6 +530,7 @@ object YouTubeAgentRouter {
         appendLine()
         appendLine(agent.roleInstructions)
         appendLine()
+        appendLine(focusMode.promptInstruction)
         appendLine("Active tone: ${personality.displayName}. ${personality.promptInstruction}")
         appendLine("User current mood: ${mood.label} (${mood.subtitle}). ${mood.toneHint}")
         if (memories.isNotEmpty()) {
