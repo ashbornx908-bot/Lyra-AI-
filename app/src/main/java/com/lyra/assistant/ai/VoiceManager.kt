@@ -55,7 +55,7 @@ class VoiceManager(
         }
     }
 
-    private fun scheduleRestartIfContinuous(delayMs: Long = 600L) {
+    private fun scheduleRestartIfContinuous(delayMs: Long = 350L) {
         mainHandler.removeCallbacks(restartRunnable)
         if (isContinuousMode && !isSpeaking) {
             mainHandler.postDelayed(restartRunnable, delayMs)
@@ -77,11 +77,17 @@ class VoiceManager(
                     onFailure("Mic permission enable karo")
                 }
                 SpeechRecognizer.ERROR_NO_MATCH,
-                SpeechRecognizer.ERROR_SPEECH_TIMEOUT,
+                SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> {
+                    if (isContinuousMode) {
+                        scheduleRestartIfContinuous(500L)
+                    } else {
+                        onFailure("Sun nahi paayi, dobara bolo")
+                    }
+                }
                 SpeechRecognizer.ERROR_CLIENT,
                 SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> {
                     if (isContinuousMode) {
-                        scheduleRestartIfContinuous(600L)
+                        scheduleRestartIfContinuous(700L)
                     } else {
                         onFailure("Sun nahi paayi, dobara bolo")
                     }
@@ -97,11 +103,11 @@ class VoiceManager(
             if (isSpeaking) return
             val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
             if (text.isNullOrBlank()) {
-                if (isContinuousMode) scheduleRestartIfContinuous(600L)
+                if (isContinuousMode) scheduleRestartIfContinuous(500L)
                 else onFailure("Sun nahi paayi, dobara bolo")
             } else {
                 onSpeechResult(text)
-                if (isContinuousMode && !isSpeaking) scheduleRestartIfContinuous(600L)
+                if (isContinuousMode && !isSpeaking) scheduleRestartIfContinuous(350L)
             }
         }
         override fun onPartialResults(partialResults: Bundle?) {}
@@ -136,21 +142,27 @@ class VoiceManager(
                             if (activeBaseId.isNotEmpty() && utteranceId?.startsWith(activeBaseId) == false) return
                             if (utteranceId?.endsWith("-final") == false) return
                             isSpeaking = false
-                            onSpeakingDone()
-                            scheduleRestartIfContinuous(600L)
+                            mainHandler.post {
+                                onSpeakingDone()
+                                scheduleRestartIfContinuous(350L)
+                            }
                         }
                         @Deprecated("Deprecated in Java")
                         override fun onError(utteranceId: String?) {
                             if (activeBaseId.isNotEmpty() && utteranceId?.startsWith(activeBaseId) == false) return
                             isSpeaking = false
-                            onSpeakingDone()
-                            scheduleRestartIfContinuous(600L)
+                            mainHandler.post {
+                                onSpeakingDone()
+                                scheduleRestartIfContinuous(350L)
+                            }
                         }
                         override fun onError(utteranceId: String?, errorCode: Int) {
                             if (activeBaseId.isNotEmpty() && utteranceId?.startsWith(activeBaseId) == false) return
                             isSpeaking = false
-                            onSpeakingDone()
-                            scheduleRestartIfContinuous(600L)
+                            mainHandler.post {
+                                onSpeakingDone()
+                                scheduleRestartIfContinuous(350L)
+                            }
                         }
                     })
                     ttsReady = true
@@ -249,8 +261,10 @@ class VoiceManager(
                 onDone = {
                     if (mySeq != speakSeq.get()) return@speak
                     isSpeaking = false
-                    onSpeakingDone()
-                    scheduleRestartIfContinuous(600L)
+                    mainHandler.post {
+                        onSpeakingDone()
+                        scheduleRestartIfContinuous(350L)
+                    }
                 },
                 onError = {
                     if (mySeq != speakSeq.get()) return@speak
@@ -267,8 +281,10 @@ class VoiceManager(
         val engine = tts
         if (!ttsReady || engine == null) {
             isSpeaking = false
-            onSpeakingDone()
-            scheduleRestartIfContinuous(600L)
+            mainHandler.post {
+                onSpeakingDone()
+                scheduleRestartIfContinuous(350L)
+            }
             return
         }
         val mood = runCatching { moodProvider() }.getOrDefault(MoodState.BADHIYA)
@@ -286,8 +302,10 @@ class VoiceManager(
         val chunks = clean.split(Regex("(?<=[.!?।])\\s+")).map { it.trim() }.filter { it.isNotEmpty() }
         if (chunks.isEmpty()) {
             isSpeaking = false
-            onSpeakingDone()
-            scheduleRestartIfContinuous(600L)
+            mainHandler.post {
+                onSpeakingDone()
+                scheduleRestartIfContinuous(350L)
+            }
             return
         }
         val baseId = "lyra-$seq-${System.nanoTime()}"

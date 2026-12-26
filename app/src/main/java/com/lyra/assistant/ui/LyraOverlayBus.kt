@@ -20,6 +20,7 @@ object LyraOverlayBus {
     val muted = MutableStateFlow(false)
     val caption = MutableStateFlow("")
     val visionMode = MutableStateFlow("OFF") // OFF, CAMERA, SCREEN
+    val isLiveModeActive = MutableStateFlow(false)
     val continuousMode = MutableStateFlow(false)
     val stealthMode = MutableStateFlow(false) // #80 silent/stealth mode
     val stopAllCounter = MutableStateFlow(0) // #12 STOP_ALL kill-switch signal
