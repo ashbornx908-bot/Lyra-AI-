@@ -659,8 +659,8 @@ private fun NeonEdgeGlowOverlay(state: LyraState, emotion: LyraEmotion = LyraEmo
 
 @Composable
 private fun AvatarHero(state: LyraState, onTap: () -> Unit = {}) {
-    val isExplaining = state == LyraState.SPEAKING || state == LyraState.THINKING || state == LyraState.AUTOMATING
-    val videoRes = if (isExplaining) R.raw.lyra_explaining else R.raw.lyra_idle
+    val isAudioPlaying by LyraOverlayBus.isAudioPlaying.collectAsState()
+    val videoRes = if (isAudioPlaying) R.raw.lyra_explaining else R.raw.lyra_idle
     var hasRenderedFrame by remember { mutableStateOf(false) }
     val playerHolder = remember { mutableStateOf<MediaPlayer?>(null) }
     val surfaceHolder = remember { mutableStateOf<android.view.Surface?>(null) }

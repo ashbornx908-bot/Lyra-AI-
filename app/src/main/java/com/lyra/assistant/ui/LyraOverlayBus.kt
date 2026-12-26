@@ -7,6 +7,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 
 object LyraOverlayBus {
     val state = MutableStateFlow(LyraState.IDLE)
+    val isAudioPlaying = MutableStateFlow(false)
     val emotion = MutableStateFlow(LyraEmotion.NEUTRAL)
     val mood = MutableStateFlow(MoodState.BADHIYA)
     val personality = MutableStateFlow(LyraPersonality.FRIENDLY_HINGLISH)

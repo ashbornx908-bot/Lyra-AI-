@@ -18,6 +18,10 @@ import java.util.Locale
 interface SpeechSynthesizer {
     fun speak(text: String, onDone: () -> Unit)
     fun speak(text: String, onDone: () -> Unit, onError: () -> Unit) = speak(text, onDone)
+    fun speak(text: String, onStart: () -> Unit, onDone: () -> Unit, onError: () -> Unit) {
+        onStart()
+        speak(text, onDone, onError)
+    }
     fun stop()
     fun release()
 }
@@ -28,7 +32,8 @@ class VoiceManager(
     private val onFailure: (String) -> Unit,
     private val onSpeakingDone: () -> Unit,
     private val externalSynthesizer: SpeechSynthesizer? = null,
-    private val moodProvider: () -> MoodState = { MoodState.BADHIYA }
+    private val moodProvider: () -> MoodState = { MoodState.BADHIYA },
+    private val onSpeakingStart: () -> Unit = {}
 ) {
     private val appContext = context.applicationContext
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -119,6 +124,7 @@ class VoiceManager(
                                     recognizer?.stopListening()
                                     recognizer?.cancel()
                                 }
+                                onSpeakingStart()
                             }
                         }
                         override fun onDone(utteranceId: String?) {
@@ -217,6 +223,10 @@ class VoiceManager(
             }
             ext.speak(
                 text = clean,
+                onStart = {
+                    isSpeaking = true
+                    mainHandler.post { onSpeakingStart() }
+                },
                 onDone = {
                     isSpeaking = false
                     onSpeakingDone()
@@ -277,15 +287,27 @@ class VoiceManager(
     }
 
     private fun cleanForTts(raw: String): String {
-        val noTags = raw.replace(Regex("""\[[A-Z_]+\]"""), "")
-        val sb = StringBuilder()
-        for (ch in noTags) {
-            val type = Character.getType(ch)
-            if (type != Character.OTHER_SYMBOL.toInt() && type != Character.SURROGATE.toInt()) {
-                sb.append(ch)
+        val stripped = raw
+            .replace(Regex("""\[[^\]]*\]"""), "")
+            .replace(Regex("""[*#`_~>]"""), "")
+        val sb = StringBuilder(stripped.length)
+        var i = 0
+        while (i < stripped.length) {
+            val cp = stripped.codePointAt(i)
+            val type = Character.getType(cp)
+            val isEmojiOrSymbol =
+                type == Character.OTHER_SYMBOL.toInt() ||
+                    type == Character.SURROGATE.toInt() ||
+                    cp in 0x1F300..0x1FAFF ||
+                    cp in 0x2600..0x27BF ||
+                    cp == 0xFE0F ||
+                    cp == 0x200D
+            if (!isEmojiOrSymbol) {
+                sb.appendCodePoint(cp)
             }
+            i += Character.charCount(cp)
         }
         val cleaned = sb.toString().replace(Regex("""\s+"""), " ").trim()
-        return if (cleaned.isNotEmpty()) cleaned else noTags.trim()
+        return if (cleaned.isNotEmpty()) cleaned else stripped.trim()
     }
 }

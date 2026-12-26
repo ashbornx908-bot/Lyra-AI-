@@ -139,8 +139,14 @@ class LyraOverlayService : Service() {
             externalSynthesizer = ElevenLabsSynthesizer(applicationContext),
             onSpeechResult = {},
             onFailure = {},
+            onSpeakingStart = {
+                overlayTtsSpeaking = true
+                LyraOverlayBus.isAudioPlaying.value = true
+                LyraOverlayBus.state.value = LyraState.SPEAKING
+            },
             onSpeakingDone = {
                 overlayTtsSpeaking = false
+                LyraOverlayBus.isAudioPlaying.value = false
                 lastTtsDoneMs = System.currentTimeMillis()
                 if (!LyraOverlayBus.appMicActive.value) {
                     LyraOverlayBus.state.value = LyraState.IDLE
@@ -792,12 +798,13 @@ class LyraOverlayService : Service() {
             LyraOverlayBus.state.value = LyraState.IDLE
             return
         }
-        // Strictly stop mic BEFORE TTS starts so Lyra never hears herself
+        // Strictly stop mic BEFORE TTS starts so Lyra never hears herself.
+        // Do NOT set isAudioPlaying / SPEAKING here — wait for onSpeakingStart callback!
         overlayTtsSpeaking = true
         stopRecognizerSession()
-        LyraOverlayBus.state.value = LyraState.SPEAKING
         overlayVoice?.speak(clean, effectiveEmotion) ?: run {
             overlayTtsSpeaking = false
+            LyraOverlayBus.isAudioPlaying.value = false
             lastTtsDoneMs = System.currentTimeMillis()
             LyraOverlayBus.state.value = LyraState.IDLE
         }

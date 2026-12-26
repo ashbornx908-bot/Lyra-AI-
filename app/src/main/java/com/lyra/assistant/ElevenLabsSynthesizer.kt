@@ -1,7 +1,6 @@
 package com.lyra.assistant
 
 import android.content.Context
-import android.media.AudioAttributes
 import android.media.MediaPlayer
 import android.util.Log
 import android.widget.Toast
@@ -13,57 +12,73 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
-import java.io.BufferedReader
 import java.io.File
-import java.io.FileOutputStream
-import java.io.InputStreamReader
-import java.net.HttpURLConnection
-import java.net.URL
-import kotlin.io.readText
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 class ElevenLabsSynthesizer(private val context: Context) : SpeechSynthesizer {
 
     companion object {
+        private const val TAG = "ElevenLabsSynthesizer"
         const val DEFAULT_VOICE_ID = LyraVoiceManager.ELEVENLABS_VOICE_ID // Anika
         private const val MODEL_ID = "eleven_multilingual_v2"
+        private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
     }
+
+    private val httpClient = OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(25, TimeUnit.SECONDS)
+        .writeTimeout(15, TimeUnit.SECONDS)
+        .build()
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var mediaPlayer: MediaPlayer? = null
+    private val generation = AtomicInteger(0)
+
     @Volatile
     private var failedAuthKey: String? = null
 
     override fun speak(text: String, onDone: () -> Unit) {
-        speak(text, onDone, onError = onDone)
+        speak(text, onStart = {}, onDone = onDone, onError = onDone)
     }
 
     override fun speak(text: String, onDone: () -> Unit, onError: () -> Unit) {
+        speak(text, onStart = {}, onDone = onDone, onError = onError)
+    }
+
+    override fun speak(
+        text: String,
+        onStart: () -> Unit,
+        onDone: () -> Unit,
+        onError: () -> Unit
+    ) {
         val prefs = context.getSharedPreferences("lyra_prefs", Context.MODE_PRIVATE)
         val apiKey = prefs.getString("elevenlabs_api_key", "")?.trim().orEmpty()
         val voiceId = DEFAULT_VOICE_ID
 
         if (apiKey.isBlank() || apiKey == failedAuthKey) {
+            Log.d(TAG, "ElevenLabs key blank or previously invalid — falling back to Android TTS")
             onError()
             return
         }
 
-        scope.launch {
-            var conn: HttpURLConnection? = null
-            try {
-                val url = URL("https://api.elevenlabs.io/v1/text-to-speech/$voiceId")
-                conn = (url.openConnection() as HttpURLConnection).apply {
-                    requestMethod = "POST"
-                    connectTimeout = 10_000
-                    readTimeout = 20_000
-                    setRequestProperty("xi-api-key", apiKey)
-                    setRequestProperty("Content-Type", "application/json")
-                    setRequestProperty("Accept", "audio/mpeg")
-                    doOutput = true
-                }
+        val sanitized = sanitizeForElevenLabs(text)
+        if (sanitized.isBlank()) {
+            onDone()
+            return
+        }
 
-                val body = JSONObject().apply {
-                    put("text", text)
+        val myGen = generation.incrementAndGet()
+
+        scope.launch {
+            try {
+                val payload = JSONObject().apply {
+                    put("text", sanitized)
                     put("model_id", MODEL_ID)
                     put("voice_settings", JSONObject().apply {
                         put("stability", 0.45)
@@ -71,80 +86,143 @@ class ElevenLabsSynthesizer(private val context: Context) : SpeechSynthesizer {
                         put("style", 0.20)
                         put("use_speaker_boost", true)
                     })
-                }
+                }.toString()
 
-                conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+                val request = Request.Builder()
+                    .url("https://api.elevenlabs.io/v1/text-to-speech/$voiceId")
+                    .addHeader("xi-api-key", apiKey)
+                    .addHeader("Accept", "audio/mpeg")
+                    .post(payload.toRequestBody(JSON_MEDIA_TYPE))
+                    .build()
 
-                val code = conn.responseCode
-                Log.d("ElevenLabsSynthesizer", "TTS request voiceId=$voiceId code=$code")
+                httpClient.newCall(request).execute().use { response ->
+                    val code = response.code
+                    if (myGen != generation.get()) return@launch
 
-                if (code in 200..299) {
-                    val tempFile = File(context.cacheDir, "lyra_reply.mp3")
-                    conn.inputStream.use { input ->
-                        FileOutputStream(tempFile).use { output ->
-                            input.copyTo(output)
-                        }
-                    }
-                    withContext(Dispatchers.Main) {
-                        if (tempFile.length() < 100L) {
-                            tempFile.delete()
-                            onError()
-                            return@withContext
-                        }
-                        mediaPlayer?.release()
-                        mediaPlayer = MediaPlayer().apply {
-                            LyraVoiceManager.configureMediaPlayer(this)
-                            setDataSource(tempFile.absolutePath)
-                            setOnErrorListener { _, _, _ ->
-                                onError()
-                                true
+                    if (response.isSuccessful) {
+                        val bytes = response.body?.bytes()
+                        if (bytes == null || bytes.size < 100) {
+                            Log.e(TAG, "ElevenLabs returned empty/tiny audio (${bytes?.size ?: 0} bytes) voiceId=$voiceId")
+                            withContext(Dispatchers.Main) {
+                                if (myGen == generation.get()) onError()
                             }
-                            setOnCompletionListener { onDone() }
-                            prepare()
-                            start()
+                            return@launch
                         }
-                    }
-                } else {
-                    Log.e("ElevenLabsSynthesizer", "TTS failed HTTP $code for voiceId=$voiceId")
-                    if (code == 401 || code == 403) {
-                        failedAuthKey = apiKey
+
+                        val tempFile = File(context.cacheDir, "lyra_reply.mp3")
+                        tempFile.writeBytes(bytes)
+                        Log.d(TAG, "ElevenLabs OK HTTP $code bytes=${bytes.size} voiceId=$voiceId")
+
                         withContext(Dispatchers.Main) {
-                            Toast.makeText(
-                                context,
-                                "ElevenLabs key invalid ($code) — switched to phone female voice. Update/clear key in Settings.",
-                                Toast.LENGTH_LONG
-                            ).show()
-                            onError()
+                            if (myGen != generation.get()) return@withContext
+                            releasePlayer()
+                            val player = MediaPlayer()
+                            mediaPlayer = player
+                            try {
+                                LyraVoiceManager.configureMediaPlayer(player)
+                                player.setDataSource(tempFile.absolutePath)
+                                player.setOnPreparedListener { prepared ->
+                                    if (myGen != generation.get()) {
+                                        releasePlayer()
+                                        return@setOnPreparedListener
+                                    }
+                                    prepared.start()
+                                    // Strictly notify playback-start ONLY after MediaPlayer.start()
+                                    onStart()
+                                }
+                                player.setOnCompletionListener {
+                                    releasePlayer()
+                                    if (myGen == generation.get()) onDone()
+                                }
+                                player.setOnErrorListener { _, what, extra ->
+                                    Log.e(TAG, "MediaPlayer error what=$what extra=$extra")
+                                    releasePlayer()
+                                    if (myGen == generation.get()) onError()
+                                    true
+                                }
+                                player.prepareAsync()
+                            } catch (e: Exception) {
+                                Log.e(TAG, "MediaPlayer setup failed", e)
+                                releasePlayer()
+                                if (myGen == generation.get()) onError()
+                            }
                         }
                     } else {
+                        val errorBody = runCatching { response.body?.string().orEmpty() }.getOrDefault("")
+                        Log.e(
+                            TAG,
+                            "ElevenLabs TTS FAILED HTTP $code voiceId=$voiceId model=$MODEL_ID body=${errorBody.take(1000)}"
+                        )
+                        if (code == 401 || code == 403) {
+                            failedAuthKey = apiKey
+                        }
                         withContext(Dispatchers.Main) {
-                            Toast.makeText(context, "ElevenLabs error ($code), using phone voice", Toast.LENGTH_SHORT).show()
+                            if (myGen != generation.get()) return@withContext
+                            val msg = when (code) {
+                                401, 403 -> "ElevenLabs key invalid ($code) — using phone voice"
+                                402 -> "ElevenLabs quota/billing ($code) — using phone voice"
+                                429 -> "ElevenLabs rate limit ($code) — using phone voice"
+                                else -> "ElevenLabs error ($code) — using phone voice"
+                            }
+                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                             onError()
                         }
                     }
                 }
             } catch (e: Exception) {
-                Log.e("ElevenLabsSynthesizer", "TTS request failed voiceId=$voiceId", e)
+                Log.e(TAG, "ElevenLabs TTS request exception voiceId=$voiceId", e)
                 withContext(Dispatchers.Main) {
-                    Toast.makeText(context, "ElevenLabs unavailable, using phone voice", Toast.LENGTH_SHORT).show()
-                    onError()
+                    if (myGen == generation.get()) {
+                        Toast.makeText(context, "ElevenLabs unavailable — using phone voice", Toast.LENGTH_SHORT).show()
+                        onError()
+                    }
                 }
-            } finally {
-                conn?.disconnect()
             }
         }
     }
 
     override fun stop() {
-        try {
-            mediaPlayer?.stop()
-        } catch (_: Exception) {}
+        generation.incrementAndGet()
+        releasePlayer()
     }
 
     override fun release() {
+        generation.incrementAndGet()
         scope.cancel()
-        runCatching { mediaPlayer?.stop() }
-        runCatching { mediaPlayer?.release() }
+        releasePlayer()
+    }
+
+    private fun releasePlayer() {
+        val current = mediaPlayer
         mediaPlayer = null
+        if (current != null) {
+            runCatching { if (current.isPlaying) current.stop() }
+            runCatching { current.release() }
+        }
+    }
+
+    /** Strips emotion tags ([...]), markdown (*, #, `, _), and emojis/symbols for clean spoken audio. */
+    private fun sanitizeForElevenLabs(raw: String): String {
+        val stripped = raw
+            .replace(Regex("""\[[^\]]*\]"""), "")
+            .replace(Regex("""[*#`_~>]"""), "")
+        val sb = StringBuilder(stripped.length)
+        var i = 0
+        while (i < stripped.length) {
+            val cp = stripped.codePointAt(i)
+            val type = Character.getType(cp)
+            val isEmojiOrSymbol =
+                type == Character.OTHER_SYMBOL.toInt() ||
+                    type == Character.SURROGATE.toInt() ||
+                    cp in 0x1F300..0x1FAFF ||
+                    cp in 0x2600..0x27BF ||
+                    cp == 0xFE0F ||
+                    cp == 0x200D
+            if (!isEmojiOrSymbol) {
+                sb.appendCodePoint(cp)
+            }
+            i += Character.charCount(cp)
+        }
+        return sb.toString().replace(Regex("""\s+"""), " ").trim()
     }
 }

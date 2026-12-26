@@ -129,10 +129,18 @@ class LyraViewModel(application: Application) : AndroidViewModel(application) {
         },
         onFailure = { message ->
             LyraOverlayBus.appMicActive.value = false
+            LyraOverlayBus.isAudioPlaying.value = false
             _notice.value = message
             setState(LyraState.IDLE)
         },
-        onSpeakingDone = { setState(LyraState.IDLE) },
+        onSpeakingStart = {
+            LyraOverlayBus.isAudioPlaying.value = true
+            setState(LyraState.SPEAKING)
+        },
+        onSpeakingDone = {
+            LyraOverlayBus.isAudioPlaying.value = false
+            setState(LyraState.IDLE)
+        },
         moodProvider = { _mood.value }
     )
 
@@ -150,7 +158,7 @@ class LyraViewModel(application: Application) : AndroidViewModel(application) {
             setState(LyraState.IDLE)
             return
         }
-        if (_state.value == LyraState.SPEAKING) {
+        if (_state.value == LyraState.SPEAKING || LyraOverlayBus.isAudioPlaying.value) {
             interruptSpeaking()
             return
         }
@@ -164,7 +172,8 @@ class LyraViewModel(application: Application) : AndroidViewModel(application) {
 
     /** Tap-to-Interrupt: stops TTS/audio immediately and returns avatar cleanly to idle. */
     fun interruptSpeaking() {
-        if (_state.value == LyraState.SPEAKING) {
+        if (_state.value == LyraState.SPEAKING || LyraOverlayBus.isAudioPlaying.value) {
+            LyraOverlayBus.isAudioPlaying.value = false
             voice.stopSpeaking()
             setState(LyraState.IDLE)
         }
@@ -176,10 +185,11 @@ class LyraViewModel(application: Application) : AndroidViewModel(application) {
         setEmotion(effEmotion)
         _lastReply.value = parsed.cleanText
         if (LyraOverlayBus.stealthMode.value) {
+            LyraOverlayBus.isAudioPlaying.value = false
             setState(LyraState.IDLE)
             return
         }
-        setState(LyraState.SPEAKING)
+        // Do NOT switch to SPEAKING / lyra_explaining yet — wait for actual playback start callback!
         voice.speak(parsed.cleanText, effEmotion)
     }
 
@@ -550,7 +560,7 @@ Reply ONLY as a JSON array with objects: [{"q":"short question","options":["A","
                 return
             }
             setEmotion(LyraEmotion.HAPPY)
-            setState(LyraState.SPEAKING)
+            // Wait for VoiceManager.onSpeakingStart before entering SPEAKING / lyra_explaining
             voice.speak(parsed.cleanText, LyraEmotion.HAPPY)
             return
         }
@@ -580,7 +590,6 @@ Reply ONLY as a JSON array with objects: [{"q":"short question","options":["A","
                 if (LyraOverlayBus.stealthMode.value) {
                     setState(LyraState.IDLE)
                 } else {
-                    setState(LyraState.SPEAKING)
                     voice.speak(parsed.cleanText, parsed.emotion)
                 }
             } catch (e: Exception) {
@@ -591,7 +600,6 @@ Reply ONLY as a JSON array with objects: [{"q":"short question","options":["A","
                 if (LyraOverlayBus.stealthMode.value) {
                     setState(LyraState.IDLE)
                 } else {
-                    setState(LyraState.SPEAKING)
                     voice.speak(fallback, LyraEmotion.CARING)
                 }
             }
