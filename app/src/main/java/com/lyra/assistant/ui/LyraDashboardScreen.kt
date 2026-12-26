@@ -12,6 +12,7 @@ import android.media.projection.MediaProjectionManager
 import android.graphics.BitmapFactory
 import android.graphics.SurfaceTexture
 import android.media.MediaPlayer
+import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.provider.MediaStore
 import android.provider.Settings
@@ -19,6 +20,7 @@ import android.view.TextureView
 import android.widget.Toast
 import androidx.compose.foundation.clickable
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import java.io.File
 import kotlin.io.readText
@@ -275,12 +277,60 @@ fun LyraDashboardScreen(
         }
     }
 
-    val onMicClick: () -> Unit = {
+    var attachedMediaUri by remember { mutableStateOf<Uri?>(null) }
+    var attachedIsVideo by remember { mutableStateOf(false) }
+
+    val handlePickedMedia: (Uri?) -> Unit = { uri ->
+        if (uri != null) {
+            val mime = runCatching { context.contentResolver.getType(uri) }.getOrNull().orEmpty()
+            attachedMediaUri = uri
+            attachedIsVideo = mime.startsWith("video/")
+        }
+    }
+
+    val fallbackMediaLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            handlePickedMedia(result.data?.data)
+        }
+    }
+
+    val pickVisualMediaLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        handlePickedMedia(uri)
+    }
+
+    val onAttachClick: () -> Unit = {
+        runCatching {
+            pickVisualMediaLauncher.launch(
+                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
+            )
+        }.onFailure {
+            runCatching {
+                val fallback = Intent(Intent.ACTION_GET_CONTENT).apply {
+                    type = "*/*"
+                    putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("image/*", "video/*"))
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                }
+                fallbackMediaLauncher.launch(fallback)
+            }.onFailure {
+                Toast.makeText(context, "Gallery picker open nahi ho paaya", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    val onScanScreenClick: () -> Unit = {
         if (state == LyraState.SPEAKING) {
             vm.interruptSpeaking()
         } else {
-            val hasMic = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-            if (hasMic) onStartListening() else micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            vm.scanCurrentScreenAndExplain { msg ->
+                Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                if (LyraAccessibilityService.instance == null && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+                    openAccessibilitySettings(context)
+                }
+            }
         }
     }
 
@@ -522,10 +572,39 @@ fun LyraDashboardScreen(
             Spacer(Modifier.height(6.dp))
         }
 
-        ChatInputBar(value = input, onValueChange = { input = it }, onSend = {
-            if (input.isNotBlank()) { onSendText(input); input = "" }
-        }, focusRequester = chatFocus)
-        BottomNavBar(state = state, emotion = emotion, onMicClick = onMicClick, onScan = onScanClick, onYaadein = onYaadeinClick, onChat = onChatClick)
+        ChatInputBar(
+            value = input,
+            onValueChange = { input = it },
+            attachedMediaUri = attachedMediaUri,
+            attachedIsVideo = attachedIsVideo,
+            onAttach = onAttachClick,
+            onClearMedia = {
+                attachedMediaUri = null
+                attachedIsVideo = false
+            },
+            onSend = {
+                val uri = attachedMediaUri
+                if (uri != null) {
+                    val prompt = input.trim()
+                    attachedMediaUri = null
+                    attachedIsVideo = false
+                    input = ""
+                    vm.sendMessageWithMedia(prompt, uri)
+                } else if (input.isNotBlank()) {
+                    onSendText(input)
+                    input = ""
+                }
+            },
+            focusRequester = chatFocus
+        )
+        BottomNavBar(
+            state = state,
+            emotion = emotion,
+            onScanScreen = onScanScreenClick,
+            onScan = onScanClick,
+            onYaadein = onYaadeinClick,
+            onChat = onChatClick
+        )
     }
     NeonEdgeGlowOverlay(state = state, emotion = emotion)
     }
@@ -1130,30 +1209,160 @@ private fun InfoCard(title: String, icon: ImageVector, iconTint: Color, value: S
 }
 
 @Composable
-private fun ChatInputBar(value: String, onValueChange: (String) -> Unit, onSend: () -> Unit, focusRequester: FocusRequester = FocusRequester()) {
-    Surface(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-        shape = RoundedCornerShape(50), color = Color(0xCC0D111A), border = BorderStroke(1.dp, LyraPurple.copy(alpha = 0.3f))
-    ) {
-        Row(modifier = Modifier.padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = { }) { Icon(Icons.Filled.AttachFile, contentDescription = "Attach", tint = LyraMuted) }
-            TextField(
-                value = value, onValueChange = onValueChange, modifier = Modifier.weight(1f).focusRequester(focusRequester),
-                placeholder = { Text("Lyra se kuch bhi poochho...", color = LyraMuted) }, singleLine = true,
-                colors = TextFieldDefaults.colors(
-                    focusedContainerColor = Color.Transparent, unfocusedContainerColor = Color.Transparent,
-                    focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent,
-                    disabledIndicatorColor = Color.Transparent, focusedTextColor = LyraText,
-                    unfocusedTextColor = LyraText, cursorColor = LyraCyan
-                )
+private fun ChatInputBar(
+    value: String,
+    onValueChange: (String) -> Unit,
+    attachedMediaUri: Uri? = null,
+    attachedIsVideo: Boolean = false,
+    onAttach: () -> Unit = {},
+    onClearMedia: () -> Unit = {},
+    onSend: () -> Unit,
+    focusRequester: FocusRequester = FocusRequester()
+) {
+    Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)) {
+        if (attachedMediaUri != null) {
+            AttachmentPreviewChip(
+                uri = attachedMediaUri,
+                isVideo = attachedIsVideo,
+                onRemove = onClearMedia
             )
-            IconButton(onClick = onSend) { Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send", tint = LyraCyan) }
+            Spacer(Modifier.height(6.dp))
+        }
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(50),
+            color = Color(0xCC0D111A),
+            border = BorderStroke(1.dp, if (attachedMediaUri != null) LyraCyan.copy(alpha = 0.55f) else LyraPurple.copy(alpha = 0.3f))
+        ) {
+            Row(modifier = Modifier.padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = onAttach) {
+                    Icon(
+                        imageVector = Icons.Filled.AttachFile,
+                        contentDescription = "Attach image or video",
+                        tint = if (attachedMediaUri != null) LyraCyan else LyraMuted
+                    )
+                }
+                TextField(
+                    value = value,
+                    onValueChange = onValueChange,
+                    modifier = Modifier.weight(1f).focusRequester(focusRequester),
+                    placeholder = {
+                        Text(
+                            if (attachedMediaUri != null) "Iske baare mein poochho ya Send dabao..." else "Lyra se kuch bhi poochho...",
+                            color = LyraMuted
+                        )
+                    },
+                    singleLine = true,
+                    colors = TextFieldDefaults.colors(
+                        focusedContainerColor = Color.Transparent, unfocusedContainerColor = Color.Transparent,
+                        focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent,
+                        disabledIndicatorColor = Color.Transparent, focusedTextColor = LyraText,
+                        unfocusedTextColor = LyraText, cursorColor = LyraCyan
+                    )
+                )
+                IconButton(onClick = onSend) { Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send", tint = LyraCyan) }
+            }
         }
     }
 }
 
 @Composable
-private fun BottomNavBar(state: LyraState, emotion: LyraEmotion = LyraEmotion.NEUTRAL, onMicClick: () -> Unit, onScan: () -> Unit, onYaadein: () -> Unit, onChat: () -> Unit) {
+private fun AttachmentPreviewChip(
+    uri: Uri,
+    isVideo: Boolean,
+    onRemove: () -> Unit
+) {
+    val context = LocalContext.current
+    val thumb by produceState<ImageBitmap?>(initialValue = null, uri, isVideo) {
+        value = withContext(Dispatchers.IO) {
+            runCatching {
+                if (isVideo) {
+                    val retriever = MediaMetadataRetriever()
+                    try {
+                        retriever.setDataSource(context, uri)
+                        val frame = retriever.getFrameAtTime(500_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                            ?: retriever.frameAtTime
+                        frame?.let {
+                            val small = android.graphics.Bitmap.createScaledBitmap(it, 96, 96, true)
+                            if (small !== it) it.recycle()
+                            small.asImageBitmap()
+                        }
+                    } finally {
+                        runCatching { retriever.release() }
+                    }
+                } else {
+                    val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) }
+                    var sample = 1
+                    while (opts.outWidth / sample > 160 || opts.outHeight / sample > 160) sample *= 2
+                    val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sample }
+                    context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, decodeOpts) }
+                        ?.asImageBitmap()
+                }
+            }.getOrNull()
+        }
+    }
+
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = Color(0xCC0D111A),
+        border = BorderStroke(1.dp, LyraCyan.copy(alpha = 0.45f))
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Box(
+                modifier = Modifier.size(38.dp).clip(RoundedCornerShape(8.dp)).background(Color(0xFF141A29)),
+                contentAlignment = Alignment.Center
+            ) {
+                val bmp = thumb
+                if (bmp != null) {
+                    Image(
+                        bitmap = bmp,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    Icon(
+                        imageVector = if (isVideo) Icons.Filled.Videocam else Icons.Filled.Image,
+                        contentDescription = null,
+                        tint = LyraCyan,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+            Text(
+                text = if (isVideo) "Video attached" else "Image attached",
+                style = MaterialTheme.typography.labelMedium,
+                color = LyraText
+            )
+            IconButton(
+                onClick = onRemove,
+                modifier = Modifier.size(24.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Close,
+                    contentDescription = "Remove attachment",
+                    tint = LyraMuted,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun BottomNavBar(
+    state: LyraState,
+    emotion: LyraEmotion = LyraEmotion.NEUTRAL,
+    onScanScreen: () -> Unit,
+    onScan: () -> Unit,
+    onYaadein: () -> Unit,
+    onChat: () -> Unit
+) {
     Surface(modifier = Modifier.fillMaxWidth(), color = Color(0xCC0D111A), border = BorderStroke(1.dp, LyraSurfaceVariant)) {
         Row(
             modifier = Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 8.dp, vertical = 8.dp),
@@ -1161,7 +1370,7 @@ private fun BottomNavBar(state: LyraState, emotion: LyraEmotion = LyraEmotion.NE
         ) {
             NavItem(Icons.Filled.Home, "Home", selected = true)
             NavItem(Icons.Filled.CameraAlt, "Scan", onClick = onScan)
-            MicOrb(state = state, emotion = emotion, onClick = onMicClick)
+            ScanScreenOrb(state = state, emotion = emotion, onClick = onScanScreen)
             NavItem(Icons.Filled.MenuBook, "Yaadein", onClick = onYaadein)
             NavItem(Icons.Filled.ChatBubbleOutline, "Chat", onClick = onChat)
         }
@@ -1178,19 +1387,26 @@ private fun NavItem(icon: ImageVector, label: String, selected: Boolean = false,
 }
 
 @Composable
-private fun MicOrb(state: LyraState, emotion: LyraEmotion = LyraEmotion.NEUTRAL, onClick: () -> Unit) {
-    val active = state == LyraState.LISTENING || state == LyraState.SPEAKING
+private fun ScanScreenOrb(state: LyraState, emotion: LyraEmotion = LyraEmotion.NEUTRAL, onClick: () -> Unit) {
+    val busy = state == LyraState.THINKING || state == LyraState.SPEAKING
     Box(
         modifier = Modifier.size(64.dp).clip(CircleShape)
             .background(Brush.linearGradient(listOf(emotion.primaryColor, emotion.secondaryColor))).clickable(onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
         Icon(
-            imageVector = if (active) Icons.Filled.Stop else Icons.Filled.Mic,
-            contentDescription = "Voice input",
+            imageVector = if (state == LyraState.SPEAKING) Icons.Filled.Stop else Icons.Filled.Visibility,
+            contentDescription = "Scan Screen",
             tint = Color.White,
             modifier = Modifier.size(30.dp)
         )
+        if (busy && state == LyraState.THINKING) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(56.dp),
+                color = Color.White.copy(alpha = 0.7f),
+                strokeWidth = 2.dp
+            )
+        }
     }
 }
 

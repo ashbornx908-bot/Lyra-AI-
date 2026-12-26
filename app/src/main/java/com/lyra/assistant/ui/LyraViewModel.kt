@@ -3,6 +3,7 @@ package com.lyra.assistant.ui
 import android.app.Application
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.media.MediaMetadataRetriever
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -30,6 +31,8 @@ import com.lyra.assistant.ai.YouTubeAgent
 import com.lyra.assistant.ai.YouTubeAgentRouter
 import com.lyra.assistant.automation.LastImageStore
 import com.lyra.assistant.automation.LyraToolExecutor
+import com.lyra.assistant.automation.ScreenCaptureResult
+import com.lyra.assistant.automation.ScreenshotTool
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -456,6 +459,171 @@ Keep it super clean and easy to revise on mobile.""",
         bmp.compress(Bitmap.CompressFormat.JPEG, 78, out)
         bmp.recycle()
         return out.toByteArray()
+    }
+
+    /** Captures the current screen via Accessibility (Android 11+) and explains/solves/fixes it via Gemini Vision. */
+    fun scanCurrentScreenAndExplain(onNeedsPermission: (String) -> Unit = {}) {
+        val key = keyStore.getKey()
+        if (key == null) {
+            _notice.value = "Pehle Gemini API key daalo"
+            return
+        }
+        setState(LyraState.THINKING)
+        setEmotion(LyraEmotion.THINKING)
+        viewModelScope.launch {
+            when (val cap = ScreenshotTool.captureCompressedJpeg(appContext, maxDim = 1024, quality = 72)) {
+                is ScreenCaptureResult.PermissionMissing -> {
+                    _notice.value = cap.message
+                    setState(LyraState.IDLE)
+                    onNeedsPermission(cap.message)
+                }
+                is ScreenCaptureResult.Failure -> {
+                    _notice.value = cap.message
+                    setState(LyraState.IDLE)
+                }
+                is ScreenCaptureResult.Success -> {
+                    try {
+                        val sysPrompt = buildVisionSystemPrompt()
+                        val prompt = "Is screen par jo dikh raha hai use simple Hinglish mein explain karo—agar Maths question hai toh solve karo, code error hai toh fix batao (code ko Markdown fenced code blocks mein likho)."
+                        val raw = GeminiClient(key).generateWithImage(
+                            systemPrompt = sysPrompt,
+                            promptText = prompt,
+                            jpegBytes = cap.jpegBytes
+                        )
+                        handleVisionResponse(raw)
+                    } catch (_: Exception) {
+                        val fallback = LyraLocalStore.randomOfflineReply()
+                        _notice.value = fallback
+                        _lastReply.value = fallback
+                        setEmotion(LyraEmotion.CARING)
+                        if (LyraOverlayBus.stealthMode.value) setState(LyraState.IDLE)
+                        else voice.speak(fallback, LyraEmotion.CARING)
+                    }
+                }
+            }
+        }
+    }
+
+    /** Sends an attached image or video (small video inline, large video via keyframe) with user text to Gemini Vision. */
+    fun sendMessageWithMedia(userText: String, mediaUri: Uri) {
+        val key = keyStore.getKey()
+        if (key == null) {
+            _notice.value = "Pehle Gemini API key daalo"
+            return
+        }
+        setState(LyraState.THINKING)
+        setEmotion(LyraEmotion.THINKING)
+        viewModelScope.launch {
+            try {
+                val payload = withContext(Dispatchers.IO) { prepareMediaPayload(mediaUri) }
+                    ?: throw IllegalStateException("Media file read nahi ho paayi.")
+                val basePrompt = userText.trim().ifEmpty {
+                    if (payload.isVideoFrameFallback) {
+                        "Is video ke keyframe ko simple Hinglish mein explain karo."
+                    } else {
+                        "Is attachment ko simple Hinglish mein explain karo—agar Maths question hai toh solve karo, code error hai toh fix batao."
+                    }
+                }
+                val finalPrompt = if (payload.isVideoFrameFallback) {
+                    "$basePrompt\n(Note: User ne ek badi video attach ki hai, isliye yeh uska extracted keyframe preview hai.)"
+                } else {
+                    basePrompt
+                }
+                val raw = GeminiClient(key).generateWithMedia(
+                    systemPrompt = buildVisionSystemPrompt(),
+                    promptText = finalPrompt,
+                    mimeType = payload.mimeType,
+                    mediaBytes = payload.bytes,
+                    maxOutputTokens = 1100
+                )
+                handleVisionResponse(raw)
+            } catch (_: Exception) {
+                val fallback = LyraLocalStore.randomOfflineReply()
+                _notice.value = fallback
+                _lastReply.value = fallback
+                setEmotion(LyraEmotion.CARING)
+                if (LyraOverlayBus.stealthMode.value) setState(LyraState.IDLE)
+                else voice.speak(fallback, LyraEmotion.CARING)
+            }
+        }
+    }
+
+    private data class MediaPayload(
+        val mimeType: String,
+        val bytes: ByteArray,
+        val isVideoFrameFallback: Boolean = false
+    )
+
+    private fun prepareMediaPayload(uri: Uri): MediaPayload? {
+        val mime = appContext.contentResolver.getType(uri).orEmpty().lowercase()
+        if (mime.startsWith("video/")) {
+            val sizeBytes = runCatching {
+                appContext.contentResolver.openFileDescriptor(uri, "r")?.use { it.statSize } ?: -1L
+            }.getOrDefault(-1L)
+            // Keep inline video uploads <= 4 MB for 4GB RAM safety; otherwise extract a keyframe JPEG.
+            if (sizeBytes in 1..(4L * 1024L * 1024L)) {
+                val bytes = appContext.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                if (bytes != null && bytes.isNotEmpty()) {
+                    return MediaPayload(mimeType = mime, bytes = bytes, isVideoFrameFallback = false)
+                }
+            }
+            val retriever = MediaMetadataRetriever()
+            return try {
+                retriever.setDataSource(appContext, uri)
+                val frame = retriever.getFrameAtTime(1_000_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                    ?: retriever.frameAtTime
+                    ?: return null
+                val out = ByteArrayOutputStream()
+                val longest = maxOf(frame.width, frame.height)
+                val scaled = if (longest > 1024 && longest > 0) {
+                    val ratio = 1024f / longest.toFloat()
+                    Bitmap.createScaledBitmap(
+                        frame,
+                        (frame.width * ratio).toInt().coerceAtLeast(1),
+                        (frame.height * ratio).toInt().coerceAtLeast(1),
+                        true
+                    )
+                } else {
+                    frame
+                }
+                scaled.compress(Bitmap.CompressFormat.JPEG, 76, out)
+                if (scaled !== frame) scaled.recycle()
+                frame.recycle()
+                MediaPayload(mimeType = "image/jpeg", bytes = out.toByteArray(), isVideoFrameFallback = true)
+            } finally {
+                runCatching { retriever.release() }
+            }
+        }
+        val jpeg = decodeAndCompressImage(uri) ?: return null
+        return MediaPayload(mimeType = "image/jpeg", bytes = jpeg)
+    }
+
+    private fun buildVisionSystemPrompt(): String = buildString {
+        appendLine("You are Lyra, a sharp, helpful Hinglish AI assistant on Android.")
+        appendLine("EMOTION TAG RULE: Start with EXACTLY ONE tag from: [HAPPY], [THINKING], [CARING], [PLAYFUL], [SERIOUS], or [SURPRISED].")
+        appendLine("Right after the tag, include one short line starting with 'SUMMARY:' giving a 1-sentence Hinglish summary (no code, no brackets, under 20 words) for TTS voice playback.")
+        appendLine("If showing code fixes or snippets, put them inside Markdown fenced code blocks.")
+        appendLine(_focusMode.value.promptInstruction)
+        appendLine("Active tone: ${_personality.value.displayName}. ${_personality.value.promptInstruction}")
+    }
+
+    private fun handleVisionResponse(raw: String) {
+        val parsed = EmotionParser.parse(raw)
+        val display = YouTubeAgentRouter.formatForDisplay(parsed.cleanText)
+        val hasCode = display.contains("```")
+        val targetAgent = if (hasCode) YouTubeAgent.LYRA_CODER else null
+        val summary = YouTubeAgentRouter.extractSpokenSummary(
+            agent = targetAgent ?: YouTubeAgent.YT_SCRIPT,
+            cleanText = parsed.cleanText
+        )
+        setEmotion(parsed.emotion)
+        _activeReplyAgent.value = targetAgent
+        _lastReply.value = display
+        if (LyraOverlayBus.stealthMode.value) {
+            setState(LyraState.IDLE)
+        } else {
+            voice.speak(summary, parsed.emotion)
+        }
     }
 
     // --- Quick Revision Quiz (5 rapid-fire questions) ---

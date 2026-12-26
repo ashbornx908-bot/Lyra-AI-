@@ -86,15 +86,28 @@ class GeminiClient(private val apiKey: String) {
         systemPrompt: String,
         promptText: String,
         jpegBytes: ByteArray
+    ): String = generateWithMedia(
+        systemPrompt = systemPrompt,
+        promptText = promptText,
+        mimeType = "image/jpeg",
+        mediaBytes = jpegBytes
+    )
+
+    suspend fun generateWithMedia(
+        systemPrompt: String,
+        promptText: String,
+        mimeType: String,
+        mediaBytes: ByteArray,
+        maxOutputTokens: Int = 900
     ): String = withContext(Dispatchers.IO) {
-        val base64 = android.util.Base64.encodeToString(jpegBytes, android.util.Base64.NO_WRAP)
+        val base64 = android.util.Base64.encodeToString(mediaBytes, android.util.Base64.NO_WRAP)
         val parts = JSONArray()
             .put(JSONObject().put("text", promptText))
             .put(
                 JSONObject().put(
                     "inlineData",
                     JSONObject()
-                        .put("mimeType", "image/jpeg")
+                        .put("mimeType", mimeType)
                         .put("data", base64)
                 )
             )
@@ -107,7 +120,7 @@ class GeminiClient(private val apiKey: String) {
             .put("contents", JSONArray(contents))
             .put(
                 "generationConfig",
-                JSONObject().put("maxOutputTokens", 900).put("temperature", 0.5)
+                JSONObject().put("maxOutputTokens", maxOutputTokens).put("temperature", 0.5)
             )
         val payload = body.toString().toByteArray(Charsets.UTF_8)
         var lastError: IOException? = null
@@ -130,7 +143,7 @@ class GeminiClient(private val apiKey: String) {
                 if (code in 200..299) {
                     val reply = parseReply(raw)
                     if (reply is GeminiReply.Text) return@withContext reply.text
-                    throw IOException("Image analysis mein text nahi mila.")
+                    throw IOException("Media analysis mein text nahi mila.")
                 }
                 val error = IOException(friendlyError(code, raw))
                 if (lastError == null || code != 404) lastError = error
@@ -141,7 +154,7 @@ class GeminiClient(private val apiKey: String) {
             }
             delay(500L)
         }
-        throw lastError ?: IOException("Image scan fail ho gaya, phir try karo.")
+        throw lastError ?: IOException("Media scan fail ho gaya, phir try karo.")
     }
 
     private fun friendlyError(code: Int, raw: String): String {
