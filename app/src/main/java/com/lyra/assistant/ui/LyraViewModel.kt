@@ -825,6 +825,12 @@ Reply ONLY as a JSON array with objects: [{"q":"short question","options":["A","
                 } else {
                     currentBrain.reply(text)
                 }
+                if (rawReply.isBlank()) {
+                    if (!currentBrain.isBusy() && _state.value == LyraState.THINKING) {
+                        setState(LyraState.IDLE)
+                    }
+                    return@launch
+                }
                 val parsed = EmotionParser.parse(rawReply)
                 setEmotion(parsed.emotion)
                 _lastReply.value = parsed.cleanText

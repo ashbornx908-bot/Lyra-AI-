@@ -1078,11 +1078,20 @@ class LyraOverlayService : Service() {
             if (isLiveModeActive) scheduleListeningRestart(500L)
             return
         }
+        pendingTranscript = ""
         LyraOverlayBus.state.value = LyraState.THINKING
         LyraOverlayBus.emotion.value = LyraEmotion.THINKING
         scope.launch {
             try {
+                pendingTranscript = ""
                 val rawReply = brain.reply(spoken)
+                if (rawReply.isBlank()) {
+                    if (!brain.isBusy() && LyraOverlayBus.state.value == LyraState.THINKING) {
+                        LyraOverlayBus.state.value = LyraState.IDLE
+                        if (isLiveModeActive && !LyraOverlayBus.muted.value) scheduleListeningRestart(400L)
+                    }
+                    return@launch
+                }
                 val parsed = EmotionParser.parse(rawReply)
                 LyraOverlayBus.emotion.value = parsed.emotion
                 Toast.makeText(this@LyraOverlayService, parsed.cleanText.take(120), Toast.LENGTH_SHORT).show()

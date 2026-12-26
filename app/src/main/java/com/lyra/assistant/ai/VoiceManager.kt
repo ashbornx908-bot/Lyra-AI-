@@ -152,6 +152,7 @@ class VoiceManager(
             sessionHandled = true
             isListening = false
             val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()?.trim().orEmpty()
+            pendingTranscript = ""
             if (text.isEmpty()) {
                 if (isContinuousMode) scheduleRestartIfContinuous(400L)
                 else onFailure("Sun nahi paayi, dobara bolo")
@@ -163,13 +164,17 @@ class VoiceManager(
             }
             lastCallbackText = text
             lastCallbackMs = now
-            // Cancel mic before dispatching so no duplicate callback fires during processing
+            // Cancel mic and clear transcript buffer immediately BEFORE dispatching to LyraBrain
+            pendingTranscript = ""
             pauseListening()
             onSpeechResult(text)
         }
         override fun onPartialResults(partialResults: Bundle?) {}
         override fun onEvent(eventType: Int, params: Bundle?) {}
     }
+
+    @Volatile
+    private var pendingTranscript: String = ""
 
     private val recognizer: SpeechRecognizer? =
         if (SpeechRecognizer.isRecognitionAvailable(appContext)) {

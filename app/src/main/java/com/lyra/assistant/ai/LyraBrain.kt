@@ -34,10 +34,30 @@ class LyraBrain(
     private val onToolRunning: (Boolean) -> Unit
 ) {
     private val history = mutableListOf<JSONObject>()
+    @Volatile
+    private var isRequestInFlight = false
+    @Volatile
+    private var lastSentUserText = ""
+    @Volatile
+    private var lastSentUserMs = 0L
+
+    /** True while a Gemini request initiated by this brain instance is still in flight. */
+    fun isBusy(): Boolean = isRequestInFlight
 
     suspend fun reply(userText: String): String {
+        val normalized = userText.trim()
+        if (normalized.isEmpty()) return ""
+        val now = System.currentTimeMillis()
+        // Drop overlapping requests or identical text arriving before completion / within 3000ms.
+        if (isRequestInFlight) return ""
+        if (normalized.equals(lastSentUserText, ignoreCase = true) && now - lastSentUserMs < 3_000L) {
+            return ""
+        }
+        isRequestInFlight = true
+        lastSentUserText = normalized
+        lastSentUserMs = now
         val mark = history.size
-        history.add(textContent("user", userText))
+        history.add(textContent("user", normalized))
         val systemPrompt = buildSystemPrompt()
         try {
             repeat(MAX_TOOL_STEPS) {
@@ -56,7 +76,11 @@ class LyraBrain(
             return "Ye kaam abhi complete nahi ho paaya, phir se try karo."
         } catch (e: Exception) {
             while (history.size > mark) history.removeAt(history.lastIndex)
+            lastSentUserText = ""
+            lastSentUserMs = 0L
             throw e
+        } finally {
+            isRequestInFlight = false
         }
     }
 
