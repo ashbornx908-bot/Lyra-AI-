@@ -63,6 +63,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import com.lyra.assistant.R
 import com.lyra.assistant.actions.LyraAccessibilityService
+import com.lyra.assistant.ai.EmotionParser
 import com.lyra.assistant.ai.LyraEmotion
 import com.lyra.assistant.ai.LyraPersonality
 import com.lyra.assistant.ai.MoodState
@@ -347,15 +348,51 @@ fun LyraDashboardScreen(
             modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
+            val cleanReply = remember(lastReply) { EmotionParser.stripAllTags(lastReply) }
+            if (cleanReply.isNotBlank()) { ReplyCard(cleanReply, emotion); Spacer(Modifier.height(8.dp)) }
+            if (lastImage != null) { ImageCard(lastImage); Spacer(Modifier.height(8.dp)) }
+            if (notice != null) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    color = Color(0xCC0D111A),
+                    border = BorderStroke(1.dp, emotion.primaryColor.copy(alpha = 0.6f))
+                ) {
+                    Text(EmotionParser.stripAllTags(notice), style = MaterialTheme.typography.bodyMedium, color = emotion.primaryColor, modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp))
+                }
+            }
+
+            // Dock live caption & compact Live Orb controls just above the quick action pills
+            // so they don't cover Lyra's waist and legs.
+            val cleanCaption = remember(liveCaption) { EmotionParser.stripAllTags(liveCaption) }
+            if (cleanCaption.isNotBlank()) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    color = Color(0xB30D111A)
+                ) {
+                    Text(
+                        text = cleanCaption,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = emotion.primaryColor,
+                        maxLines = 2,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                    )
+                }
+            }
             if (overlayRunning) {
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
                     OutlinedButton(
                         onClick = { LyraOverlayService.sendAction(context, LyraOverlayService.ACTION_TOGGLE_MUTE) },
                         shape = RoundedCornerShape(50),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                        colors = ButtonDefaults.outlinedButtonColors(containerColor = Color(0xCC0D111A)),
+                        border = BorderStroke(1.dp, if (liveMuted) Color(0xFFFF4FD8) else LyraSurfaceVariant),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp),
+                        modifier = Modifier.height(30.dp)
                     ) { Text(if (liveMuted) "Unmute" else "Mute", style = MaterialTheme.typography.labelSmall, color = LyraText) }
                     OutlinedButton(
                         onClick = {
@@ -368,7 +405,10 @@ fun LyraDashboardScreen(
                             }
                         },
                         shape = RoundedCornerShape(50),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                        colors = ButtonDefaults.outlinedButtonColors(containerColor = Color(0xCC0D111A)),
+                        border = BorderStroke(1.dp, if (visionMode == "CAMERA") LyraCyan else LyraSurfaceVariant),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp),
+                        modifier = Modifier.height(30.dp)
                     ) { Text(if (visionMode == "CAMERA") "Cam OFF" else "Cam", style = MaterialTheme.typography.labelSmall, color = if (visionMode == "CAMERA") LyraCyan else LyraText) }
                     OutlinedButton(
                         onClick = {
@@ -380,29 +420,11 @@ fun LyraDashboardScreen(
                             }
                         },
                         shape = RoundedCornerShape(50),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                        colors = ButtonDefaults.outlinedButtonColors(containerColor = Color(0xCC0D111A)),
+                        border = BorderStroke(1.dp, if (visionMode == "SCREEN") LyraCyan else LyraSurfaceVariant),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp),
+                        modifier = Modifier.height(30.dp)
                     ) { Text(if (visionMode == "SCREEN") "Share OFF" else "Screen", style = MaterialTheme.typography.labelSmall, color = if (visionMode == "SCREEN") LyraCyan else LyraText) }
-                }
-            }
-            if (liveCaption.isNotBlank()) {
-                Text(
-                    text = liveCaption,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = emotion.primaryColor,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                )
-            }
-
-            if (lastReply.isNotBlank()) { ReplyCard(lastReply, emotion); Spacer(Modifier.height(10.dp)) }
-            if (lastImage != null) { ImageCard(lastImage); Spacer(Modifier.height(10.dp)) }
-            if (notice != null) {
-                Surface(
-                    modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
-                    shape = RoundedCornerShape(12.dp),
-                    color = Color(0xCC0D111A),
-                    border = BorderStroke(1.dp, emotion.primaryColor.copy(alpha = 0.6f))
-                ) {
-                    Text(notice, style = MaterialTheme.typography.bodyMedium, color = emotion.primaryColor, modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp))
                 }
             }
 

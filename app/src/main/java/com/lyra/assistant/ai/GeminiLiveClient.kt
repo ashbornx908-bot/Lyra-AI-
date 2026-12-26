@@ -76,6 +76,7 @@ class GeminiLiveClient(
     private val playingAudio = AtomicBoolean(false)
     private val lastActivityMs = AtomicLong(0L)
     private val lastVideoFrameMs = AtomicLong(0L)
+    private val turnEmotionLocked = AtomicBoolean(false)
     private val captionBuilder = StringBuilder()
 
     fun isConnected(): Boolean = connected.get()
@@ -179,7 +180,18 @@ class GeminiLiveClient(
             .put("outputAudioTranscription", JSONObject())
             .put(
                 "systemInstruction",
-                JSONObject().put("parts", JSONArray().put(JSONObject().put("text", LYRA_SYSTEM_PROMPT)))
+                JSONObject().put(
+                    "parts",
+                    JSONArray().put(
+                        JSONObject().put(
+                            "text",
+                            LYRA_SYSTEM_PROMPT.replace(
+                                Regex("""EMOTION TAG RULE[\s\S]*?sentence\.\s*"""),
+                                ""
+                            ) + "\nNever output bracketed tags like [HAPPY] or [PLAYFUL] in spoken audio or transcripts."
+                        )
+                    )
+                )
             )
             .put(
                 "tools",
@@ -238,27 +250,20 @@ class GeminiLiveClient(
         if (serverContent.optBoolean("interrupted", false)) {
             interruptPlayback()
             captionBuilder.setLength(0)
+            turnEmotionLocked.set(false)
             onState(LyraState.LISTENING)
             return
         }
 
         serverContent.optJSONObject("outputTranscription")?.optString("text")?.takeIf { it.isNotEmpty() }?.let { chunk ->
-            captionBuilder.append(chunk)
-            if (captionBuilder.length > 260) {
-                captionBuilder.delete(0, captionBuilder.length - 260)
-            }
-            onCaption(captionBuilder.toString().trim())
+            emitCleanStreamingCaption(chunk)
         }
 
         serverContent.optJSONObject("modelTurn")?.optJSONArray("parts")?.let { parts ->
             for (i in 0 until parts.length()) {
                 val part = parts.optJSONObject(i) ?: continue
                 part.optString("text").takeIf { it.isNotEmpty() }?.let { t ->
-                    captionBuilder.append(t)
-                    if (captionBuilder.length > 260) {
-                        captionBuilder.delete(0, captionBuilder.length - 260)
-                    }
-                    onCaption(captionBuilder.toString().trim())
+                    emitCleanStreamingCaption(t)
                 }
                 val inline = part.optJSONObject("inlineData") ?: continue
                 val mime = inline.optString("mimeType")
@@ -273,7 +278,27 @@ class GeminiLiveClient(
         if (serverContent.optBoolean("turnComplete", false)) {
             playingAudio.set(false)
             captionBuilder.setLength(0)
+            turnEmotionLocked.set(false)
             onState(LyraState.LISTENING)
+        }
+    }
+
+    private fun emitCleanStreamingCaption(chunk: String) {
+        captionBuilder.append(chunk)
+        if (captionBuilder.length > 260) {
+            captionBuilder.delete(0, captionBuilder.length - 260)
+        }
+        val raw = captionBuilder.toString()
+        if (!turnEmotionLocked.get() && raw.contains(']')) {
+            val parsed = EmotionParser.parse(raw)
+            if (parsed.emotion != LyraEmotion.NEUTRAL) {
+                com.lyra.assistant.ui.LyraOverlayBus.emotion.value = parsed.emotion
+                turnEmotionLocked.set(true)
+            }
+        }
+        val clean = EmotionParser.stripAllTags(raw)
+        if (clean.isNotEmpty()) {
+            onCaption(clean)
         }
     }
 

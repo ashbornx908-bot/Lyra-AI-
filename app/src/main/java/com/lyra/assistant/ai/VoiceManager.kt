@@ -39,7 +39,11 @@ class VoiceManager(
     private val mainHandler = Handler(Looper.getMainLooper())
     private var ttsReady = false
     private var tts: TextToSpeech? = null
+    @Volatile
     private var isSpeaking = false
+    private val speakSeq = java.util.concurrent.atomic.AtomicInteger(0)
+    @Volatile
+    private var activeBaseId: String = ""
 
     /** Hands-free continuous listening mode (auto-restarts after results & recoverable errors). */
     @Volatile
@@ -117,6 +121,7 @@ class VoiceManager(
                     configureExpressiveHindiVoice(engine)
                     engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                         override fun onStart(utteranceId: String?) {
+                            if (activeBaseId.isNotEmpty() && utteranceId?.startsWith(activeBaseId) == false) return
                             isSpeaking = true
                             mainHandler.removeCallbacks(restartRunnable)
                             mainHandler.post {
@@ -128,6 +133,7 @@ class VoiceManager(
                             }
                         }
                         override fun onDone(utteranceId: String?) {
+                            if (activeBaseId.isNotEmpty() && utteranceId?.startsWith(activeBaseId) == false) return
                             if (utteranceId?.endsWith("-final") == false) return
                             isSpeaking = false
                             onSpeakingDone()
@@ -135,11 +141,13 @@ class VoiceManager(
                         }
                         @Deprecated("Deprecated in Java")
                         override fun onError(utteranceId: String?) {
+                            if (activeBaseId.isNotEmpty() && utteranceId?.startsWith(activeBaseId) == false) return
                             isSpeaking = false
                             onSpeakingDone()
                             scheduleRestartIfContinuous(600L)
                         }
                         override fun onError(utteranceId: String?, errorCode: Int) {
+                            if (activeBaseId.isNotEmpty() && utteranceId?.startsWith(activeBaseId) == false) return
                             isSpeaking = false
                             onSpeakingDone()
                             scheduleRestartIfContinuous(600L)
@@ -182,6 +190,8 @@ class VoiceManager(
 
     /** Tap-to-interrupt: immediately stops TTS/ElevenLabs playback without ending the app session. */
     fun stopSpeaking() {
+        speakSeq.incrementAndGet()
+        activeBaseId = ""
         isSpeaking = false
         mainHandler.removeCallbacks(restartRunnable)
         runCatching { externalSynthesizer?.stop() }
@@ -191,6 +201,8 @@ class VoiceManager(
 
     /** #12 STOP_ALL kill-switch: immediately halts TTS playback and mic recognition. */
     fun stopAll() {
+        speakSeq.incrementAndGet()
+        activeBaseId = ""
         isContinuousMode = false
         isSpeaking = false
         mainHandler.removeCallbacksAndMessages(null)
@@ -211,6 +223,12 @@ class VoiceManager(
             onSpeakingDone()
             return
         }
+        // Cleanly stop any previous TTS / ElevenLabs buffer before starting the next response
+        val mySeq = speakSeq.incrementAndGet()
+        activeBaseId = ""
+        runCatching { externalSynthesizer?.stop() }
+        runCatching { tts?.stop() }
+
         val ext = externalSynthesizer
         if (ext != null) {
             isSpeaking = true
@@ -224,22 +242,28 @@ class VoiceManager(
             ext.speak(
                 text = clean,
                 onStart = {
+                    if (mySeq != speakSeq.get()) return@speak
                     isSpeaking = true
                     mainHandler.post { onSpeakingStart() }
                 },
                 onDone = {
+                    if (mySeq != speakSeq.get()) return@speak
                     isSpeaking = false
                     onSpeakingDone()
                     scheduleRestartIfContinuous(600L)
                 },
-                onError = { speakWithAndroidTts(clean, effectiveEmotion) }
+                onError = {
+                    if (mySeq != speakSeq.get()) return@speak
+                    speakWithAndroidTts(clean, effectiveEmotion, mySeq)
+                }
             )
             return
         }
-        speakWithAndroidTts(clean, effectiveEmotion)
+        speakWithAndroidTts(clean, effectiveEmotion, mySeq)
     }
 
-    private fun speakWithAndroidTts(clean: String, emotion: LyraEmotion) {
+    private fun speakWithAndroidTts(clean: String, emotion: LyraEmotion, seq: Int) {
+        if (seq != speakSeq.get()) return
         val engine = tts
         if (!ttsReady || engine == null) {
             isSpeaking = false
@@ -266,7 +290,8 @@ class VoiceManager(
             scheduleRestartIfContinuous(600L)
             return
         }
-        val baseId = "lyra-${System.nanoTime()}"
+        val baseId = "lyra-$seq-${System.nanoTime()}"
+        activeBaseId = baseId
         val params = LyraVoiceManager.ttsParams()
         chunks.forEachIndexed { idx, chunk ->
             val mode = if (idx == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD

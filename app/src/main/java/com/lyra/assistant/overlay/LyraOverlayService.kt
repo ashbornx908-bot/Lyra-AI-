@@ -179,10 +179,11 @@ class LyraOverlayService : Service() {
         scope.launch {
             LyraOverlayBus.caption.collect { text ->
                 hudCaptionView?.let { tv ->
-                    if (text.isBlank()) {
+                    val clean = EmotionParser.stripAllTags(text)
+                    if (clean.isBlank()) {
                         tv.visibility = View.GONE
                     } else {
-                        tv.text = text.take(120)
+                        tv.text = clean.take(120)
                         tv.visibility = View.VISIBLE
                     }
                 }
@@ -482,7 +483,10 @@ class LyraOverlayService : Service() {
                 apiKey = key,
                 tools = tools,
                 onState = { st -> scope.launch { LyraOverlayBus.state.value = st } },
-                onCaption = { text -> scope.launch { LyraOverlayBus.caption.value = text } },
+                onCaption = { text ->
+                    val clean = EmotionParser.stripAllTags(text)
+                    scope.launch { LyraOverlayBus.caption.value = clean }
+                },
                 onConnectionChanged = { ok ->
                     scope.launch {
                         LyraOverlayBus.liveConnected.value = ok

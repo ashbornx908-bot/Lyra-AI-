@@ -134,7 +134,13 @@ data class ParsedEmotionReply(
 
 object EmotionParser {
     private val LEADING_TAG_REGEX = Regex("""^\s*\*{0,2}\[([A-Za-z_]+)\]\*{0,2}\s*""")
-    private val ANY_TAG_REGEX = Regex("""\[(?:HAPPY|THINKING|CARING|PLAYFUL|SERIOUS|SURPRISED|NEUTRAL|EXCITED|CALM|WARM|CURIOUS)\]""", RegexOption.IGNORE_CASE)
+    private val STRICT_BRACKET_REGEX = Regex("""\[.*?\]\s*""")
+
+    /** Strictly removes ALL bracketed tags like [PLAYFUL], [HAPPY], etc. */
+    fun stripAllTags(raw: String): String =
+        raw.replace(STRICT_BRACKET_REGEX, "")
+            .replace(Regex("""\s+"""), " ")
+            .trim()
 
     fun parse(raw: String): ParsedEmotionReply {
         val trimmed = raw.trim()
@@ -144,11 +150,7 @@ object EmotionParser {
         } else {
             LyraEmotion.NEUTRAL
         }
-        val withoutLeading = if (match != null) trimmed.substring(match.range.last + 1) else trimmed
-        val clean = withoutLeading
-            .replace(ANY_TAG_REGEX, "")
-            .replace(Regex("""\s+"""), " ")
-            .trim()
-        return ParsedEmotionReply(emotion = emotion, cleanText = clean.ifBlank { withoutLeading.trim() })
+        val clean = stripAllTags(trimmed)
+        return ParsedEmotionReply(emotion = emotion, cleanText = clean)
     }
 }
