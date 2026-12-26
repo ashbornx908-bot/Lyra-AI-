@@ -68,6 +68,7 @@ import com.lyra.assistant.ai.LyraEmotion
 import com.lyra.assistant.ai.LyraPersonality
 import com.lyra.assistant.ai.MoodState
 import com.lyra.assistant.ai.WeatherInfo
+import com.lyra.assistant.ai.YouTubeAgent
 import com.lyra.assistant.overlay.LyraOverlayService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -109,6 +110,7 @@ fun LyraDashboardScreen(
     var showAaj by remember { mutableStateOf(false) }
     var showPadhai by remember { mutableStateOf(false) }
     var showScanNotes by remember { mutableStateOf(false) }
+    var showCreator by remember { mutableStateOf(false) }
 
     // Pomodoro Focus Timer (25 min study / 5 min break)
     var pomodoroIsBreak by remember { mutableStateOf(false) }
@@ -133,6 +135,12 @@ fun LyraDashboardScreen(
     val quizActive by vm.quizActive.collectAsState()
     val quizLoading by vm.quizLoading.collectAsState()
     val quizFeedback by vm.quizFeedback.collectAsState()
+    val activeReplyAgent by vm.activeReplyAgent.collectAsState()
+    val creatorDrafts by vm.creatorDrafts.collectAsState()
+    val creatorSelectedAgent by vm.creatorSelectedAgent.collectAsState()
+    val creatorOutput by vm.creatorOutput.collectAsState()
+    val creatorLastSummary by vm.creatorLastSummary.collectAsState()
+    val creatorLoading by vm.creatorLoading.collectAsState()
 
     val now = Calendar.getInstance()
     val context = LocalContext.current
@@ -349,7 +357,7 @@ fun LyraDashboardScreen(
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             val cleanReply = remember(lastReply) { EmotionParser.stripAllTags(lastReply) }
-            if (cleanReply.isNotBlank()) { ReplyCard(cleanReply, emotion); Spacer(Modifier.height(8.dp)) }
+            if (cleanReply.isNotBlank()) { ReplyCard(cleanReply, emotion, activeReplyAgent); Spacer(Modifier.height(8.dp)) }
             if (lastImage != null) { ImageCard(lastImage); Spacer(Modifier.height(8.dp)) }
             if (notice != null) {
                 Surface(
@@ -428,7 +436,7 @@ fun LyraDashboardScreen(
                 }
             }
 
-            QuickActionRow(onGaane = onGaaneClick, onPadhai = onPadhaiClick, onJournal = onJournalClick)
+            QuickActionRow(onGaane = onGaaneClick, onPadhai = onPadhaiClick, onJournal = onJournalClick, onCreator = { showCreator = true })
             Spacer(Modifier.height(10.dp))
             InfoCardRow(
                 now = now,
@@ -849,7 +857,11 @@ private fun StatusPill(label: String) {
 }
 
 @Composable
-private fun ReplyCard(text: String, emotion: LyraEmotion = LyraEmotion.NEUTRAL) {
+private fun ReplyCard(
+    text: String,
+    emotion: LyraEmotion = LyraEmotion.NEUTRAL,
+    agent: YouTubeAgent? = null
+) {
     val formatted = remember(text) {
         buildAnnotatedString {
             var cursor = 0
@@ -866,33 +878,69 @@ private fun ReplyCard(text: String, emotion: LyraEmotion = LyraEmotion.NEUTRAL) 
             }
         }
     }
+    val borderColor = if (agent != null) Color(0xFFFF4F6D).copy(alpha = 0.6f) else emotion.primaryColor.copy(alpha = 0.55f)
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(16.dp),
         color = Color(0xCC0D111A),
-        border = BorderStroke(1.dp, emotion.primaryColor.copy(alpha = 0.55f))
+        border = BorderStroke(1.dp, borderColor)
     ) {
-        Text(text = formatted, style = MaterialTheme.typography.bodyLarge, color = LyraText, modifier = Modifier.padding(14.dp))
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 260.dp)
+                .verticalScroll(rememberScrollState())
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            if (agent != null) {
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = Color(0x33FF4F6D),
+                    border = BorderStroke(0.8.dp, Color(0x99FF4F6D))
+                ) {
+                    Text(
+                        text = "${agent.emoji} ${agent.badge}",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color(0xFFFF8FA3),
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                    )
+                }
+            }
+            Text(text = formatted, style = MaterialTheme.typography.bodyLarge, color = LyraText)
+        }
     }
 }
 
 @Composable
 private fun PillButton(icon: ImageVector, label: String, tint: Color, onClick: () -> Unit = { }) {
     Surface(onClick = onClick, shape = RoundedCornerShape(50), color = Color(0xCC0D111A), border = BorderStroke(1.dp, LyraPurple.copy(alpha = 0.4f))) {
-        Row(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-            Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(18.dp))
-            Spacer(Modifier.width(6.dp))
-            Text(text = label, style = MaterialTheme.typography.labelLarge, color = LyraText)
+        Row(modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(5.dp))
+            Text(text = label, style = MaterialTheme.typography.labelMedium, color = LyraText)
         }
     }
 }
 
 @Composable
-private fun QuickActionRow(onGaane: () -> Unit, onPadhai: () -> Unit, onJournal: () -> Unit) {
-    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+private fun QuickActionRow(
+    onGaane: () -> Unit,
+    onPadhai: () -> Unit,
+    onJournal: () -> Unit,
+    onCreator: () -> Unit = {}
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)
+    ) {
         PillButton(Icons.Filled.MusicNote, "Gaane", LyraPurple, onGaane)
         PillButton(Icons.Filled.MenuBook, "Padhai", Color(0xFF4ADE80), onPadhai)
         PillButton(Icons.Filled.Edit, "Journal", Color(0xFFF5A623), onJournal)
+        PillButton(Icons.Filled.VideoLibrary, "Creator", Color(0xFFFF4F6D), onCreator)
     }
 }
 
@@ -1010,7 +1058,8 @@ private fun SettingsDialog(
     onSaveElevenLabsKey: (String) -> Unit = {},
     onClearElevenLabsKey: () -> Unit = {},
     onToggleOverlay: () -> Unit,
-    onOpenAccessibility: () -> Unit
+    onOpenAccessibility: () -> Unit,
+    onOpenCreator: () -> Unit = {}
 ) {
     var key by remember { mutableStateOf("") }
     var elevenKey by remember { mutableStateOf("") }
@@ -1019,6 +1068,17 @@ private fun SettingsDialog(
         onDismissRequest = onDismiss, title = { Text("Settings", color = LyraText) },
         text = {
             Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                OutlinedButton(
+                    onClick = onOpenCreator,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, Color(0xFFFF4F6D)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(Icons.Filled.VideoLibrary, contentDescription = null, tint = Color(0xFFFF4F6D), modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("YouTube Creator Suite (11 Agents)", color = LyraText)
+                }
+                Spacer(Modifier.height(14.dp))
                 Text("Lyra Personality / Tone", style = MaterialTheme.typography.labelLarge, color = LyraCyan)
                 Spacer(Modifier.height(6.dp))
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {

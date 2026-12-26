@@ -12,6 +12,7 @@ import com.lyra.assistant.actions.ScreenAgent
 import com.lyra.assistant.ai.AajTask
 import com.lyra.assistant.ai.ApiKeyStore
 import com.lyra.assistant.ai.EmotionParser
+import com.lyra.assistant.ai.CreatorDraft
 import com.lyra.assistant.ai.GeminiClient
 import com.lyra.assistant.ai.GeminiReply
 import com.lyra.assistant.ai.JournalEntry
@@ -24,6 +25,8 @@ import com.lyra.assistant.ai.MemoryItem
 import com.lyra.assistant.ai.MoodState
 import com.lyra.assistant.ai.VoiceManager
 import com.lyra.assistant.ai.WeatherInfo
+import com.lyra.assistant.ai.YouTubeAgent
+import com.lyra.assistant.ai.YouTubeAgentRouter
 import com.lyra.assistant.automation.LastImageStore
 import com.lyra.assistant.automation.LyraToolExecutor
 import kotlinx.coroutines.Dispatchers
@@ -105,6 +108,25 @@ class LyraViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _journalSummarizing = MutableStateFlow(false)
     val journalSummarizing: StateFlow<Boolean> = _journalSummarizing.asStateFlow()
+
+    // --- YouTube Creator Studio Suite (11 lightweight prompt-switched agents) ---
+    private val _activeReplyAgent = MutableStateFlow<YouTubeAgent?>(null)
+    val activeReplyAgent: StateFlow<YouTubeAgent?> = _activeReplyAgent.asStateFlow()
+
+    private val _creatorDrafts = MutableStateFlow(localStore.loadCreatorDrafts())
+    val creatorDrafts: StateFlow<List<CreatorDraft>> = _creatorDrafts.asStateFlow()
+
+    private val _creatorSelectedAgent = MutableStateFlow(YouTubeAgent.YT_SCRIPT)
+    val creatorSelectedAgent: StateFlow<YouTubeAgent> = _creatorSelectedAgent.asStateFlow()
+
+    private val _creatorOutput = MutableStateFlow("")
+    val creatorOutput: StateFlow<String> = _creatorOutput.asStateFlow()
+
+    private val _creatorLastSummary = MutableStateFlow("")
+    val creatorLastSummary: StateFlow<String> = _creatorLastSummary.asStateFlow()
+
+    private val _creatorLoading = MutableStateFlow(false)
+    val creatorLoading: StateFlow<Boolean> = _creatorLoading.asStateFlow()
 
     private val _lastImage = MutableStateFlow(LastImageStore.get(application))
     val lastImage: StateFlow<String?> = _lastImage.asStateFlow()
@@ -545,6 +567,7 @@ Reply ONLY as a JSON array with objects: [{"q":"short question","options":["A","
         // Smart Memory shortcut: "yaad rakhna ..." / "remember ..."
         val memoryFact = LyraLocalStore.extractMemoryCommand(text)
         if (memoryFact != null) {
+            _activeReplyAgent.value = null
             addMemory(memoryFact)
             speakAlert("Yaad rakh liya: $memoryFact", LyraEmotion.HAPPY)
             return
@@ -552,6 +575,7 @@ Reply ONLY as a JSON array with objects: [{"q":"short question","options":["A","
 
         val actionReply = CommandRouter.route(appContext, text)
         if (actionReply != null) {
+            _activeReplyAgent.value = null
             val parsed = EmotionParser.parse(actionReply)
             _lastReply.value = parsed.cleanText
             if (parsed.cleanText.startsWith("Stopped all") || LyraOverlayBus.stealthMode.value) {
@@ -565,6 +589,14 @@ Reply ONLY as a JSON array with objects: [{"q":"short question","options":["A","
             return
         }
 
+        // Automatic YouTube Creator Agent intent routing (zero overhead keyword check)
+        val matchedAgent = YouTubeAgentRouter.detectIntent(text)
+        if (matchedAgent != null) {
+            routeToCreatorAgentFromChat(matchedAgent, text)
+            return
+        }
+
+        _activeReplyAgent.value = null
         val currentBrain = brain
         if (currentBrain == null) {
             _notice.value = "Pehle Gemini API key daalo"
@@ -602,6 +634,155 @@ Reply ONLY as a JSON array with objects: [{"q":"short question","options":["A","
                 } else {
                     voice.speak(fallback, LyraEmotion.CARING)
                 }
+            }
+        }
+    }
+
+    // --- YouTube Creator Agent Suite actions ---
+    fun selectCreatorAgent(agent: YouTubeAgent) {
+        _creatorSelectedAgent.value = agent
+    }
+
+    fun saveCreatorDraft(agent: YouTubeAgent, title: String, content: String) {
+        val clean = EmotionParser.stripAllTags(content)
+        if (clean.isBlank()) return
+        _creatorDrafts.value = localStore.addCreatorDraft(agent, title, clean)
+        _notice.value = "${agent.badge} draft saved!"
+    }
+
+    fun deleteCreatorDraft(id: String) {
+        _creatorDrafts.value = localStore.deleteCreatorDraft(id)
+    }
+
+    fun speakCreatorSummary(text: String) {
+        val clean = EmotionParser.stripAllTags(text)
+        if (clean.isBlank()) return
+        val spoken = if (clean.length > 180) {
+            clean.lineSequence().firstOrNull { it.trim().length > 10 }?.take(170) ?: clean.take(170)
+        } else {
+            clean
+        }
+        if (!LyraOverlayBus.stealthMode.value) {
+            voice.speak(spoken, _emotion.value)
+        }
+    }
+
+    fun runCreatorAgent(agent: YouTubeAgent, userPrompt: String) {
+        val cleanPrompt = userPrompt.trim()
+        if (cleanPrompt.isEmpty()) {
+            _notice.value = agent.inputHint
+            return
+        }
+        val key = keyStore.getKey()
+        if (key == null) {
+            _notice.value = "Pehle Gemini API key daalo"
+            return
+        }
+        _creatorSelectedAgent.value = agent
+        _creatorLoading.value = true
+        _creatorOutput.value = ""
+        setState(LyraState.THINKING)
+        setEmotion(LyraEmotion.THINKING)
+        viewModelScope.launch {
+            try {
+                val sysPrompt = YouTubeAgentRouter.buildSystemPrompt(
+                    agent = agent,
+                    personality = _personality.value,
+                    mood = _mood.value,
+                    memories = _memories.value
+                )
+                val contents = listOf(
+                    JSONObject().put("role", "user").put("parts", JSONArray().put(JSONObject().put("text", cleanPrompt)))
+                )
+                val reply = GeminiClient(key).generate(
+                    systemPrompt = sysPrompt,
+                    contents = contents,
+                    withTools = false,
+                    maxOutputTokens = 1400
+                )
+                val raw = if (reply is GeminiReply.Text) reply.text else ""
+                val parsed = EmotionParser.parse(raw)
+                val summary = YouTubeAgentRouter.extractSpokenSummary(agent, parsed.cleanText)
+                val display = YouTubeAgentRouter.formatForDisplay(parsed.cleanText)
+                setEmotion(parsed.emotion)
+                _activeReplyAgent.value = agent
+                _lastReply.value = display
+                _creatorOutput.value = display
+                _creatorLastSummary.value = summary
+                if (agent.autoSaveDraft && display.isNotBlank()) {
+                    val title = YouTubeAgentRouter.buildDraftTitle(agent, cleanPrompt)
+                    _creatorDrafts.value = localStore.addCreatorDraft(agent, title, display)
+                }
+                if (LyraOverlayBus.stealthMode.value) {
+                    setState(LyraState.IDLE)
+                } else {
+                    voice.speak(summary, parsed.emotion)
+                }
+            } catch (_: Exception) {
+                val fallback = LyraLocalStore.randomOfflineReply()
+                _notice.value = fallback
+                _creatorOutput.value = fallback
+                setEmotion(LyraEmotion.CARING)
+                if (LyraOverlayBus.stealthMode.value) setState(LyraState.IDLE)
+                else voice.speak(fallback, LyraEmotion.CARING)
+            } finally {
+                _creatorLoading.value = false
+            }
+        }
+    }
+
+    private fun routeToCreatorAgentFromChat(agent: YouTubeAgent, userText: String) {
+        val key = keyStore.getKey()
+        if (key == null) {
+            _notice.value = "Pehle Gemini API key daalo"
+            setState(LyraState.IDLE)
+            return
+        }
+        _activeReplyAgent.value = agent
+        _creatorSelectedAgent.value = agent
+        setState(LyraState.THINKING)
+        setEmotion(LyraEmotion.THINKING)
+        viewModelScope.launch {
+            try {
+                val sysPrompt = YouTubeAgentRouter.buildSystemPrompt(
+                    agent = agent,
+                    personality = _personality.value,
+                    mood = _mood.value,
+                    memories = _memories.value
+                )
+                val contents = listOf(
+                    JSONObject().put("role", "user").put("parts", JSONArray().put(JSONObject().put("text", userText)))
+                )
+                val reply = GeminiClient(key).generate(
+                    systemPrompt = sysPrompt,
+                    contents = contents,
+                    withTools = false,
+                    maxOutputTokens = 1400
+                )
+                val raw = if (reply is GeminiReply.Text) reply.text else ""
+                val parsed = EmotionParser.parse(raw)
+                val summary = YouTubeAgentRouter.extractSpokenSummary(agent, parsed.cleanText)
+                val display = YouTubeAgentRouter.formatForDisplay(parsed.cleanText)
+                setEmotion(parsed.emotion)
+                _lastReply.value = display
+                _creatorOutput.value = display
+                _creatorLastSummary.value = summary
+                if (agent.autoSaveDraft && display.isNotBlank()) {
+                    val title = YouTubeAgentRouter.buildDraftTitle(agent, userText)
+                    _creatorDrafts.value = localStore.addCreatorDraft(agent, title, display)
+                }
+                if (LyraOverlayBus.stealthMode.value) {
+                    setState(LyraState.IDLE)
+                } else {
+                    voice.speak(summary, parsed.emotion)
+                }
+            } catch (_: Exception) {
+                val fallback = LyraLocalStore.randomOfflineReply()
+                _notice.value = fallback
+                _lastReply.value = fallback
+                setEmotion(LyraEmotion.CARING)
+                if (LyraOverlayBus.stealthMode.value) setState(LyraState.IDLE)
+                else voice.speak(fallback, LyraEmotion.CARING)
             }
         }
     }

@@ -840,7 +840,57 @@ class LyraOverlayService : Service() {
             return
         }
 
-        // 2. Ask Gemini right in the background — keep YouTube / target app in the foreground!
+        // 2. Check YouTube Creator Agent intents before standard chat
+        val ytAgent = com.lyra.assistant.ai.YouTubeAgentRouter.detectIntent(spoken)
+        if (ytAgent != null) {
+            val key = keyStore?.getKey()
+            if (key == null) {
+                Toast.makeText(this@LyraOverlayService, "Pehle Lyra app mein Gemini API key daalo", Toast.LENGTH_SHORT).show()
+                return
+            }
+            LyraOverlayBus.state.value = LyraState.THINKING
+            LyraOverlayBus.emotion.value = LyraEmotion.THINKING
+            scope.launch {
+                try {
+                    val store = LyraLocalStore(applicationContext)
+                    val sysPrompt = com.lyra.assistant.ai.YouTubeAgentRouter.buildSystemPrompt(
+                        agent = ytAgent,
+                        personality = LyraOverlayBus.personality.value,
+                        mood = LyraOverlayBus.mood.value,
+                        memories = store.loadMemories()
+                    )
+                    val contents = listOf(
+                        org.json.JSONObject()
+                            .put("role", "user")
+                            .put("parts", org.json.JSONArray().put(org.json.JSONObject().put("text", spoken)))
+                    )
+                    val reply = GeminiClient(key).generate(
+                        systemPrompt = sysPrompt,
+                        contents = contents,
+                        withTools = false,
+                        maxOutputTokens = 1400
+                    )
+                    val raw = if (reply is com.lyra.assistant.ai.GeminiReply.Text) reply.text else ""
+                    val parsed = EmotionParser.parse(raw)
+                    val summary = com.lyra.assistant.ai.YouTubeAgentRouter.extractSpokenSummary(ytAgent, parsed.cleanText)
+                    val display = com.lyra.assistant.ai.YouTubeAgentRouter.formatForDisplay(parsed.cleanText)
+                    if (ytAgent.autoSaveDraft && display.isNotBlank()) {
+                        val title = com.lyra.assistant.ai.YouTubeAgentRouter.buildDraftTitle(ytAgent, spoken)
+                        store.addCreatorDraft(ytAgent, title, display)
+                    }
+                    LyraOverlayBus.emotion.value = parsed.emotion
+                    Toast.makeText(this@LyraOverlayService, "${ytAgent.badge}: ${summary.take(90)}", Toast.LENGTH_SHORT).show()
+                    speakFromOverlay(summary, parsed.emotion)
+                } catch (_: Exception) {
+                    val fallback = LyraLocalStore.randomOfflineReply()
+                    Toast.makeText(this@LyraOverlayService, fallback, Toast.LENGTH_SHORT).show()
+                    speakFromOverlay(fallback, LyraEmotion.CARING)
+                }
+            }
+            return
+        }
+
+        // 3. Ask Gemini right in the background — keep YouTube / target app in the foreground!
         val brain = getOrCreateBrain()
         if (brain == null) {
             Toast.makeText(this@LyraOverlayService, "Pehle Lyra app mein Gemini API key daalo", Toast.LENGTH_SHORT).show()

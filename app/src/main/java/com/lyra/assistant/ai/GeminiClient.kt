@@ -28,7 +28,8 @@ class GeminiClient(private val apiKey: String) {
     suspend fun generate(
         systemPrompt: String,
         contents: List<JSONObject>,
-        withTools: Boolean = true
+        withTools: Boolean = true,
+        maxOutputTokens: Int = 400
     ): GeminiReply =
         withContext(Dispatchers.IO) {
             val body = JSONObject()
@@ -39,7 +40,7 @@ class GeminiClient(private val apiKey: String) {
                 .put("contents", JSONArray(contents))
                 .put(
                     "generationConfig",
-                    JSONObject().put("maxOutputTokens", 400).put("temperature", 0.8)
+                    JSONObject().put("maxOutputTokens", maxOutputTokens).put("temperature", 0.8)
                 )
 
             if (withTools) body.put("tools", JSONArray().put(JSONObject().put("functionDeclarations", LyraTools.declarations())))

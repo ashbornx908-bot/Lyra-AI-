@@ -346,6 +346,70 @@ class LyraLocalStore(context: Context) {
         prefs.edit().putString(KEY_WEATHER_CACHE, o.toString()).apply()
     }
 
+    // --- YouTube Creator Studio Saved Drafts ---
+    fun loadCreatorDrafts(): List<CreatorDraft> {
+        val raw = prefs.getString(KEY_CREATOR_DRAFTS, null) ?: return emptyList()
+        return try {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val content = o.optString("content").trim()
+                    if (content.isEmpty()) continue
+                    val agentId = o.optString("agentId", YouTubeAgent.YT_SCRIPT.id)
+                    add(
+                        CreatorDraft(
+                            id = o.optString("id").ifBlank { UUID.randomUUID().toString() },
+                            agentId = agentId,
+                            agentBadge = o.optString("agentBadge", YouTubeAgent.fromId(agentId).badge),
+                            title = o.optString("title", YouTubeAgent.fromId(agentId).badge),
+                            content = content,
+                            createdAt = o.optLong("createdAt", System.currentTimeMillis())
+                        )
+                    )
+                }
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    fun saveCreatorDrafts(drafts: List<CreatorDraft>) {
+        val arr = JSONArray()
+        drafts.take(50).forEach { d ->
+            arr.put(
+                JSONObject()
+                    .put("id", d.id)
+                    .put("agentId", d.agentId)
+                    .put("agentBadge", d.agentBadge)
+                    .put("title", d.title)
+                    .put("content", d.content)
+                    .put("createdAt", d.createdAt)
+            )
+        }
+        prefs.edit().putString(KEY_CREATOR_DRAFTS, arr.toString()).apply()
+    }
+
+    fun addCreatorDraft(agent: YouTubeAgent, title: String, content: String): List<CreatorDraft> {
+        val clean = content.trim()
+        if (clean.isEmpty()) return loadCreatorDrafts()
+        val draft = CreatorDraft(
+            agentId = agent.id,
+            agentBadge = agent.badge,
+            title = title.trim().ifBlank { agent.badge },
+            content = clean
+        )
+        val updated = (listOf(draft) + loadCreatorDrafts()).take(50)
+        saveCreatorDrafts(updated)
+        return updated
+    }
+
+    fun deleteCreatorDraft(id: String): List<CreatorDraft> {
+        val updated = loadCreatorDrafts().filterNot { it.id == id }
+        saveCreatorDrafts(updated)
+        return updated
+    }
+
     companion object {
         private const val PREFS_NAME = "lyra_local_data"
         private const val KEY_MOOD = "mood_state"
@@ -358,6 +422,7 @@ class LyraLocalStore(context: Context) {
         private const val KEY_JOURNAL = "journal_entries_json"
         private const val KEY_JOURNAL_MIGRATED = "journal_migrated"
         private const val KEY_WEATHER_CACHE = "weather_cache_json"
+        private const val KEY_CREATOR_DRAFTS = "creator_drafts_json"
 
         private val MEMORY_PATTERNS = listOf(
             Regex("""(?i)\b(?:yaad\s+rakhna|yaad\s+rakho|yaad\s+karo|remember\s+that|remember)\s*[:,-]?\s*(.+)""")
