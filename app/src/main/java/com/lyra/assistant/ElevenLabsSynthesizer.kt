@@ -57,12 +57,11 @@ class ElevenLabsSynthesizer(private val context: Context) : SpeechSynthesizer {
         onDone: () -> Unit,
         onError: () -> Unit
     ) {
-        val prefs = context.getSharedPreferences("lyra_prefs", Context.MODE_PRIVATE)
-        val apiKey = prefs.getString("elevenlabs_api_key", "")?.trim().orEmpty()
-        val voiceId = DEFAULT_VOICE_ID
+        val apiKey = com.lyra.assistant.ai.ApiKeyStore(context).getElevenLabsKey().orEmpty()
+        val voiceId = LyraVoiceManager.resolveVoiceId(context)
 
         if (apiKey.isBlank() || apiKey == failedAuthKey) {
-            Log.d(TAG, "ElevenLabs key blank or previously invalid — falling back to Android TTS")
+            Log.d(TAG, "ElevenLabs key blank or previously invalid — falling back to female Android TTS")
             onError()
             return
         }

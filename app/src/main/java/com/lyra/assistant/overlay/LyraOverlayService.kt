@@ -136,7 +136,7 @@ class LyraOverlayService : Service() {
         toolExecutor = LyraToolExecutor(applicationContext) { keyStore?.getKey() }
         overlayVoice = VoiceManager(
             context = applicationContext,
-            externalSynthesizer = ElevenLabsSynthesizer(applicationContext),
+            externalSynthesizer = com.lyra.assistant.ai.LyraVoiceManager.getSharedSynthesizer(applicationContext),
             onSpeechResult = {},
             onFailure = {},
             onSpeakingStart = {

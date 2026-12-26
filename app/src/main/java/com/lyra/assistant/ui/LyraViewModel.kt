@@ -122,7 +122,7 @@ class LyraViewModel(application: Application) : AndroidViewModel(application) {
 
     private val voice = VoiceManager(
         context = application,
-        externalSynthesizer = ElevenLabsSynthesizer(application),
+        externalSynthesizer = com.lyra.assistant.ai.LyraVoiceManager.getSharedSynthesizer(application),
         onSpeechResult = { text ->
             LyraOverlayBus.appMicActive.value = false
             handleUserText(text)

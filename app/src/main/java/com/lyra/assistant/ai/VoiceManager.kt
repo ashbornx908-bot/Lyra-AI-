@@ -301,12 +301,13 @@ class VoiceManager(
     }
 
     fun release() {
+        speakSeq.incrementAndGet()
+        activeBaseId = ""
         isContinuousMode = false
         isSpeaking = false
         mainHandler.removeCallbacksAndMessages(null)
         recognizer?.destroy()
         externalSynthesizer?.stop()
-        externalSynthesizer?.release()
         tts?.stop()
         tts?.shutdown()
     }
