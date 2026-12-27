@@ -57,7 +57,7 @@ class LyraWakeWordService : Service(), RecognitionListener {
     @Volatile
     private var lastTriggerMs = 0L
 
-    private val safetyResumeRunnable = Runnable {
+    private val safetyResumeRunnable: Runnable = Runnable {
         if (destroyed || !isPaused) return@Runnable
         if (!LyraOverlayBus.isAudioPlaying.value &&
             !LyraOverlayBus.appMicActive.value &&
