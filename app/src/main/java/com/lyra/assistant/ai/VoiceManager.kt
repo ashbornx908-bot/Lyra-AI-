@@ -56,6 +56,8 @@ class VoiceManager(
     private var sessionHandled: Boolean = false
     private var lastCallbackText: String = ""
     private var lastCallbackMs: Long = 0L
+    @Volatile
+    private var lastSpeakingDoneMs: Long = 0L
     private var pendingSpeakRunnable: Runnable? = null
 
     private fun runOnMain(block: () -> Unit) {
@@ -69,7 +71,7 @@ class VoiceManager(
         }
     }
 
-    private fun scheduleRestartIfContinuous(delayMs: Long = 400L) {
+    private fun scheduleRestartIfContinuous(delayMs: Long = POST_PLAYBACK_COOLDOWN_MS) {
         runOnMain {
             mainHandler.removeCallbacks(restartRunnable)
             if (isContinuousMode && !isSpeaking) {
@@ -219,10 +221,11 @@ class VoiceManager(
         isSpeaking = false
         lastCallbackText = ""
         lastCallbackMs = 0L
+        lastSpeakingDoneMs = System.currentTimeMillis()
         LyraVoiceManager.abandonSpeechFocus(appContext)
         mainHandler.post {
             onSpeakingDone()
-            scheduleRestartIfContinuous(500L)
+            scheduleRestartIfContinuous(POST_PLAYBACK_COOLDOWN_MS)
         }
     }
 
@@ -237,6 +240,13 @@ class VoiceManager(
                 return@runOnMain
             }
             if (isSpeaking) return@runOnMain
+            val sinceDone = System.currentTimeMillis() - lastSpeakingDoneMs
+            if (lastSpeakingDoneMs > 0L && sinceDone < POST_PLAYBACK_COOLDOWN_MS) {
+                if (isContinuousMode) {
+                    scheduleRestartIfContinuous(POST_PLAYBACK_COOLDOWN_MS - sinceDone)
+                }
+                return@runOnMain
+            }
             mainHandler.removeCallbacks(restartRunnable)
             if (isListening) {
                 isListening = false
@@ -284,6 +294,7 @@ class VoiceManager(
         isSpeaking = false
         lastCallbackText = ""
         lastCallbackMs = 0L
+        lastSpeakingDoneMs = 0L
         pendingSpeakRunnable?.let { mainHandler.removeCallbacks(it) }
         pendingSpeakRunnable = null
         mainHandler.removeCallbacks(restartRunnable)
@@ -304,6 +315,7 @@ class VoiceManager(
         isSpeaking = false
         lastCallbackText = ""
         lastCallbackMs = 0L
+        lastSpeakingDoneMs = 0L
         pendingSpeakRunnable?.let { mainHandler.removeCallbacks(it) }
         pendingSpeakRunnable = null
         pauseListening()
@@ -434,5 +446,9 @@ class VoiceManager(
         }
         val cleaned = sb.toString().replace(Regex("""\s+"""), " ").trim()
         return if (cleaned.isNotEmpty()) cleaned else stripped.trim()
+    }
+
+    companion object {
+        const val POST_PLAYBACK_COOLDOWN_MS = 600L
     }
 }

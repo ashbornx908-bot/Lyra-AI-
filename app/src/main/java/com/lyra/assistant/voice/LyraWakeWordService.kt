@@ -58,14 +58,17 @@ class LyraWakeWordService : Service(), RecognitionListener {
     private var lastTriggerMs = 0L
 
     private val safetyResumeRunnable = Runnable {
-        if (!destroyed && isPaused &&
-            !LyraOverlayBus.isAudioPlaying.value &&
+        if (destroyed || !isPaused) return@Runnable
+        if (!LyraOverlayBus.isAudioPlaying.value &&
             !LyraOverlayBus.appMicActive.value &&
-            !LyraOverlayBus.running.value &&
-            !LyraOverlayBus.isLiveModeActive.value
+            !LyraOverlayBus.isLiveModeActive.value &&
+            !LyraOverlayBus.liveConnected.value
         ) {
             Log.d(TAG, "Safety timeout reached — resuming Vosk wake listener")
             resumeListening()
+        } else {
+            // Keep checking periodically instead of leaving Vosk permanently paused
+            mainHandler.postDelayed(safetyResumeRunnable, SAFETY_POLL_MS)
         }
     }
 
@@ -192,11 +195,11 @@ class LyraWakeWordService : Service(), RecognitionListener {
         mainHandler.removeCallbacks(safetyResumeRunnable)
         if (LyraOverlayBus.appMicActive.value ||
             LyraOverlayBus.isAudioPlaying.value ||
-            LyraOverlayBus.running.value ||
-            LyraOverlayBus.isLiveModeActive.value
+            LyraOverlayBus.isLiveModeActive.value ||
+            LyraOverlayBus.liveConnected.value
         ) {
-            // Wait until active command/speech/Live Orb finishes
-            mainHandler.postDelayed(safetyResumeRunnable, 2_000L)
+            // Wait until active command/speech/Live Orb finishes and keep checking
+            mainHandler.postDelayed(safetyResumeRunnable, SAFETY_POLL_MS)
             return
         }
         if (model == null) {
@@ -262,14 +265,17 @@ class LyraWakeWordService : Service(), RecognitionListener {
 
     private fun checkWakePhrase(heard: String) {
         if (heard.isEmpty() || heard == "[unk]") return
-        val matched = heard == "hey lyra" || heard == "lyra" || heard.contains("hey lyra")
+        val normalized = heard.replace(Regex("""\s+"""), " ").trim()
+        val matched = WAKE_PHRASES.any { phrase ->
+            normalized == phrase || normalized.contains(phrase)
+        }
         if (!matched) return
 
         val now = System.currentTimeMillis()
         if (now - lastTriggerMs < TRIGGER_COOLDOWN_MS) return
         lastTriggerMs = now
 
-        Log.d(TAG, "Wake phrase detected: '$heard'")
+        Log.d(TAG, "Wake phrase detected: '$normalized'")
         mainHandler.post { handleWakeDetected() }
     }
 
@@ -358,9 +364,21 @@ class LyraWakeWordService : Service(), RecognitionListener {
         private const val PREFS_NAME = "lyra_prefs"
         private const val PREF_WAKE_ENABLED = "wake_word_enabled"
         private const val SAMPLE_RATE = 16000.0f
-        private const val WAKE_GRAMMAR = "[\"hey lyra\", \"lyra\", \"[unk]\"]"
+        private const val WAKE_GRAMMAR =
+            "[\"hey lyra\", \"hi lyra\", \"hey laira\", \"a lyra\", \"lyra\", \"laira\", \"hey lyara\", \"lyara\", \"[unk]\"]"
+        private val WAKE_PHRASES = listOf(
+            "hey lyra",
+            "hi lyra",
+            "hey laira",
+            "a lyra",
+            "hey lyara",
+            "lyra",
+            "laira",
+            "lyara"
+        )
         private const val TRIGGER_COOLDOWN_MS = 2_500L
-        private const val SAFETY_RESUME_DELAY_MS = 30_000L
+        private const val SAFETY_RESUME_DELAY_MS = 12_000L
+        private const val SAFETY_POLL_MS = 3_000L
 
         const val ACTION_STOP = "com.lyra.assistant.wake.STOP"
         const val ACTION_PAUSE = "com.lyra.assistant.wake.PAUSE"

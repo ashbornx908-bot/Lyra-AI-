@@ -28,6 +28,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.abs
 
@@ -71,13 +72,19 @@ class GeminiLiveClient(
     private val trackLock = Any()
     private var recordJob: Job? = null
     private var idleJob: Job? = null
+    private var setupTimeoutJob: Job? = null
+    private var turnEndJob: Job? = null
+    private var playbackWatchdogJob: Job? = null
 
     private val connected = AtomicBoolean(false)
     private val setupDone = AtomicBoolean(false)
     private val closedByUser = AtomicBoolean(false)
     private val muted = AtomicBoolean(false)
     private val playingAudio = AtomicBoolean(false)
+    private val turnSeq = AtomicInteger(0)
     private val lastActivityMs = AtomicLong(0L)
+    private val lastAudioChunkMs = AtomicLong(0L)
+    private val micUnmuteAfterMs = AtomicLong(0L)
     private val lastVideoFrameMs = AtomicLong(0L)
     private val turnEmotionLocked = AtomicBoolean(false)
     private val captionBuilder = StringBuilder()
@@ -105,13 +112,14 @@ class GeminiLiveClient(
     private fun connectWithCurrentModel(key: String) {
         if (closedByUser.get()) return
         setupDone.set(false)
+        setupTimeoutJob?.cancel()
         touchActivity()
         val model = models[modelIndex]
         val url = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=$key"
         val request = Request.Builder().url(url).build()
         Log.d(TAG, "Connecting Gemini Live model=$model")
 
-        webSocket = httpClient.newWebSocket(request, object : WebSocketListener() {
+        val ws = httpClient.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(ws: WebSocket, response: Response) {
                 connected.set(true)
                 touchActivity()
@@ -139,9 +147,20 @@ class GeminiLiveClient(
                 handleDisconnect(key, t.message ?: "connection failed")
             }
         })
+        webSocket = ws
+        setupTimeoutJob = scope.launch {
+            delay(SETUP_TIMEOUT_MS)
+            if (!setupDone.get() && !closedByUser.get()) {
+                Log.w(TAG, "Gemini Live setup timeout for model=$model")
+                runCatching { ws.cancel() }
+                handleDisconnect(key, "setup timeout")
+            }
+        }
     }
 
     private fun handleDisconnect(key: String, reason: String) {
+        setupTimeoutJob?.cancel()
+        setupTimeoutJob = null
         val hadSetup = setupDone.getAndSet(false)
         connected.set(false)
         stopAudioCapture()
@@ -207,7 +226,18 @@ class GeminiLiveClient(
         touchActivity()
         val root = runCatching { JSONObject(raw) }.getOrNull() ?: return
 
+        if (root.has("error")) {
+            val errMsg = root.optJSONObject("error")?.optString("message").orEmpty()
+                .ifBlank { "live server error" }
+            Log.w(TAG, "Gemini Live server error: $errMsg")
+            runCatching { ws.close(1000, "server error") }
+            handleDisconnect(apiKey.trim(), errMsg.take(60))
+            return
+        }
+
         if (root.has("setupComplete")) {
+            setupTimeoutJob?.cancel()
+            setupTimeoutJob = null
             setupDone.set(true)
             onConnectionChanged(true)
             onState(LyraState.LISTENING)
@@ -251,7 +281,10 @@ class GeminiLiveClient(
         val serverContent = root.optJSONObject("serverContent") ?: return
 
         if (serverContent.optBoolean("interrupted", false)) {
+            turnSeq.incrementAndGet()
+            turnEndJob?.cancel()
             interruptPlayback()
+            micUnmuteAfterMs.set(System.currentTimeMillis() + BARGE_IN_COOLDOWN_MS)
             captionBuilder.setLength(0)
             turnEmotionLocked.set(false)
             onState(LyraState.LISTENING)
@@ -279,10 +312,7 @@ class GeminiLiveClient(
         }
 
         if (serverContent.optBoolean("turnComplete", false)) {
-            playingAudio.set(false)
-            captionBuilder.setLength(0)
-            turnEmotionLocked.set(false)
-            onState(LyraState.LISTENING)
+            schedulePostPlaybackCooldown(POST_PLAYBACK_COOLDOWN_MS)
         }
     }
 
@@ -347,72 +377,70 @@ class GeminiLiveClient(
     @SuppressLint("MissingPermission")
     private fun startAudioCapture() {
         stopAudioCapture()
-        val sampleRate = 16_000
-        val chunkBytes = 960 // 30 ms of 16 kHz, 16-bit mono PCM
-        val minBuf = AudioRecord.getMinBufferSize(
-            sampleRate,
-            AudioFormat.CHANNEL_IN_MONO,
-            AudioFormat.ENCODING_PCM_16BIT
-        ).coerceAtLeast(chunkBytes * 2)
-
-        val recorder = runCatching {
-            AudioRecord(
-                MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+        recordJob = scope.launch {
+            val sampleRate = 16_000
+            val chunkBytes = 960 // 30 ms of 16 kHz, 16-bit mono PCM
+            val minBuf = AudioRecord.getMinBufferSize(
                 sampleRate,
                 AudioFormat.CHANNEL_IN_MONO,
-                AudioFormat.ENCODING_PCM_16BIT,
-                minBuf
-            )
-        }.getOrNull() ?: return
+                AudioFormat.ENCODING_PCM_16BIT
+            ).coerceAtLeast(chunkBytes * 2)
 
-        if (recorder.state != AudioRecord.STATE_INITIALIZED) {
-            runCatching { recorder.release() }
-            return
-        }
-        audioRecord = recorder
-        if (AcousticEchoCanceler.isAvailable()) {
-            echoCanceler = runCatching {
-                AcousticEchoCanceler.create(recorder.audioSessionId)?.apply { enabled = true }
-            }.getOrNull()
-        }
-        recorder.startRecording()
+            // Retry up to 3 times in case Vosk or SpeechRecognizer is still releasing the mic
+            var recorder: AudioRecord? = null
+            for (attempt in 1..3) {
+                if (!isActive || !setupDone.get() || closedByUser.get()) return@launch
+                val candidate = runCatching {
+                    AudioRecord(
+                        MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+                        sampleRate,
+                        AudioFormat.CHANNEL_IN_MONO,
+                        AudioFormat.ENCODING_PCM_16BIT,
+                        minBuf
+                    )
+                }.getOrNull()
+                if (candidate != null && candidate.state == AudioRecord.STATE_INITIALIZED) {
+                    recorder = candidate
+                    break
+                }
+                runCatching { candidate?.release() }
+                Log.w(TAG, "AudioRecord init attempt $attempt failed")
+                delay(250L)
+            }
 
-        recordJob = scope.launch {
+            if (recorder == null) {
+                Log.e(TAG, "AudioRecord unavailable — falling back to SpeechRecognizer")
+                handleDisconnect(apiKey.trim(), "mic unavailable")
+                return@launch
+            }
+
+            audioRecord = recorder
+            if (AcousticEchoCanceler.isAvailable()) {
+                echoCanceler = runCatching {
+                    AcousticEchoCanceler.create(recorder.audioSessionId)?.apply { enabled = true }
+                }.getOrNull()
+            }
+            val started = runCatching { recorder.startRecording() }.isSuccess
+            if (!started) {
+                Log.e(TAG, "AudioRecord.startRecording failed — falling back to SpeechRecognizer")
+                handleDisconnect(apiKey.trim(), "mic start failed")
+                return@launch
+            }
+
             val buf = ByteArray(chunkBytes)
-            var bargeInFrames = 0
-            while (isActive && setupDone.get()) {
+            while (isActive && setupDone.get() && !closedByUser.get()) {
                 val read = recorder.read(buf, 0, buf.size)
                 if (read <= 0) {
                     delay(10L)
                     continue
                 }
-                if (muted.get()) {
-                    bargeInFrames = 0
+                // Strictly mute/gate mic while muted, while Lyra is speaking, or during the 600ms post-playback cooldown
+                // so speaker audio / lingering echo is NEVER streamed back to Gemini WebSocket.
+                if (muted.get() || playingAudio.get() || System.currentTimeMillis() < micUnmuteAfterMs.get()) {
                     continue
                 }
-                val isPlaying = playingAudio.get()
-                if (isPlaying) {
-                    // Require sustained high energy across 3 consecutive frames (~90ms) so Lyra's
-                    // own speaker audio never triggers self-interruption or echoes back into Gemini.
-                    if (hasVoiceEnergy(buf, read, threshold = 5200)) {
-                        bargeInFrames += 1
-                        if (bargeInFrames >= 3) {
-                            bargeInFrames = 0
-                            touchActivity()
-                            interruptPlayback()
-                            onState(LyraState.LISTENING)
-                        } else {
-                            continue
-                        }
-                    } else {
-                        bargeInFrames = 0
-                        continue
-                    }
-                } else {
-                    bargeInFrames = 0
-                    if (hasVoiceEnergy(buf, read, threshold = 2400)) {
-                        touchActivity()
-                    }
+                if (hasVoiceEnergy(buf, read, threshold = 2400)) {
+                    touchActivity()
                 }
                 val chunk = if (read == buf.size) buf else buf.copyOf(read)
                 val b64 = Base64.encodeToString(chunk, Base64.NO_WRAP)
@@ -425,7 +453,11 @@ class GeminiLiveClient(
                             .put("data", b64)
                     )
                 )
-                webSocket?.send(msg.toString())
+                val sent = webSocket?.send(msg.toString()) ?: false
+                if (!sent && setupDone.get() && !closedByUser.get()) {
+                    Log.w(TAG, "WebSocket send returned false — ending audio capture")
+                    break
+                }
             }
         }
     }
@@ -475,8 +507,12 @@ class GeminiLiveClient(
     }
 
     private fun playPcmChunk(pcm: ByteArray) {
+        lastAudioChunkMs.set(System.currentTimeMillis())
+        turnEndJob?.cancel()
+        turnEndJob = null
         if (!playingAudio.getAndSet(true)) {
             onState(LyraState.SPEAKING)
+            startPlaybackWatchdog()
         }
         synchronized(trackLock) {
             val track = audioTrack ?: return
@@ -484,9 +520,50 @@ class GeminiLiveClient(
         }
     }
 
+    private fun schedulePostPlaybackCooldown(cooldownMs: Long) {
+        val seq = turnSeq.incrementAndGet()
+        val unmuteAt = System.currentTimeMillis() + cooldownMs
+        micUnmuteAfterMs.set(unmuteAt)
+        turnEndJob?.cancel()
+        turnEndJob = scope.launch {
+            delay(cooldownMs)
+            if (seq != turnSeq.get() || closedByUser.get()) return@launch
+            if (System.currentTimeMillis() - lastAudioChunkMs.get() >= cooldownMs - 50L) {
+                playingAudio.set(false)
+                captionBuilder.setLength(0)
+                turnEmotionLocked.set(false)
+                if (setupDone.get()) {
+                    onState(LyraState.LISTENING)
+                }
+            }
+        }
+    }
+
+    /** Prevents playingAudio from ever getting stuck true if turnComplete is dropped mid-stream. */
+    private fun startPlaybackWatchdog() {
+        playbackWatchdogJob?.cancel()
+        playbackWatchdogJob = scope.launch {
+            while (isActive && playingAudio.get() && !closedByUser.get()) {
+                delay(400L)
+                if (playingAudio.get() &&
+                    turnEndJob == null &&
+                    System.currentTimeMillis() - lastAudioChunkMs.get() > PLAYBACK_STALL_TIMEOUT_MS
+                ) {
+                    Log.w(TAG, "Playback watchdog clearing stuck playingAudio flag")
+                    schedulePostPlaybackCooldown(POST_PLAYBACK_COOLDOWN_MS)
+                    break
+                }
+            }
+        }
+    }
+
     /** Public tap-to-interrupt hook: flushes AudioTrack immediately and resumes LISTENING. */
     fun bargeIn() {
+        turnSeq.incrementAndGet()
+        turnEndJob?.cancel()
+        turnEndJob = null
         interruptPlayback()
+        micUnmuteAfterMs.set(System.currentTimeMillis() + BARGE_IN_COOLDOWN_MS)
         captionBuilder.setLength(0)
         turnEmotionLocked.set(false)
         if (setupDone.get()) {
@@ -537,7 +614,13 @@ class GeminiLiveClient(
     }
 
     private fun stopAudioPlayback() {
+        turnSeq.incrementAndGet()
+        turnEndJob?.cancel()
+        turnEndJob = null
+        playbackWatchdogJob?.cancel()
+        playbackWatchdogJob = null
         playingAudio.set(false)
+        micUnmuteAfterMs.set(0L)
         synchronized(trackLock) {
             runCatching { audioTrack?.pause() }
             runCatching { audioTrack?.flush() }
@@ -549,6 +632,8 @@ class GeminiLiveClient(
 
     fun disconnect() {
         closedByUser.set(true)
+        setupTimeoutJob?.cancel()
+        setupTimeoutJob = null
         setupDone.set(false)
         connected.set(false)
         idleJob?.cancel()
@@ -570,5 +655,9 @@ class GeminiLiveClient(
     companion object {
         private const val TAG = "GeminiLiveClient"
         private const val IDLE_TIMEOUT_MS = 90_000L // under 120 s for battery savings
+        private const val SETUP_TIMEOUT_MS = 10_000L
+        private const val POST_PLAYBACK_COOLDOWN_MS = 600L
+        private const val BARGE_IN_COOLDOWN_MS = 250L
+        private const val PLAYBACK_STALL_TIMEOUT_MS = 1_800L
     }
 }
