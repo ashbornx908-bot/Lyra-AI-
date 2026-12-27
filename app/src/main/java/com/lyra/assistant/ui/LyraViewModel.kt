@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
 import android.net.Uri
+import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.lyra.assistant.ElevenLabsSynthesizer
@@ -975,14 +976,15 @@ Reply ONLY as a JSON array with objects: [{"q":"short question","options":["A","
                     voice.speak(parsed.cleanText, parsed.emotion)
                 }
             } catch (e: Exception) {
-                val fallback = LyraLocalStore.randomOfflineReply()
-                _notice.value = fallback
-                _lastReply.value = fallback
-                setEmotion(LyraEmotion.CARING)
+                Log.e("LyraViewModel", "Gemini reply failed", e)
+                val msg = LyraDeviceController.formatApiError(appContext, e)
+                _notice.value = msg
+                _lastReply.value = msg
+                setEmotion(LyraEmotion.SERIOUS)
                 if (LyraOverlayBus.stealthMode.value) {
                     setState(LyraState.IDLE)
                 } else {
-                    voice.speak(fallback, LyraEmotion.CARING)
+                    voice.speak(msg, LyraEmotion.SERIOUS)
                 }
             }
         }
@@ -1069,13 +1071,14 @@ Reply ONLY as a JSON array with objects: [{"q":"short question","options":["A","
                 } else {
                     voice.speak(summary, parsed.emotion)
                 }
-            } catch (_: Exception) {
-                val fallback = LyraLocalStore.randomOfflineReply()
-                _notice.value = fallback
-                _creatorOutput.value = fallback
-                setEmotion(LyraEmotion.CARING)
+            } catch (e: Exception) {
+                Log.e("LyraViewModel", "Creator agent failed (${agent.id})", e)
+                val msg = LyraDeviceController.formatApiError(appContext, e)
+                _notice.value = msg
+                _creatorOutput.value = msg
+                setEmotion(LyraEmotion.SERIOUS)
                 if (LyraOverlayBus.stealthMode.value) setState(LyraState.IDLE)
-                else voice.speak(fallback, LyraEmotion.CARING)
+                else voice.speak(msg, LyraEmotion.SERIOUS)
             } finally {
                 _creatorLoading.value = false
             }
@@ -1128,13 +1131,14 @@ Reply ONLY as a JSON array with objects: [{"q":"short question","options":["A","
                 } else {
                     voice.speak(summary, parsed.emotion)
                 }
-            } catch (_: Exception) {
-                val fallback = LyraLocalStore.randomOfflineReply()
-                _notice.value = fallback
-                _lastReply.value = fallback
-                setEmotion(LyraEmotion.CARING)
+            } catch (e: Exception) {
+                Log.e("LyraViewModel", "Creator chat route failed (${agent.id})", e)
+                val msg = LyraDeviceController.formatApiError(appContext, e)
+                _notice.value = msg
+                _lastReply.value = msg
+                setEmotion(LyraEmotion.SERIOUS)
                 if (LyraOverlayBus.stealthMode.value) setState(LyraState.IDLE)
-                else voice.speak(fallback, LyraEmotion.CARING)
+                else voice.speak(msg, LyraEmotion.SERIOUS)
             }
         }
     }

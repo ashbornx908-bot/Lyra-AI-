@@ -15,6 +15,10 @@ import android.os.Build
 import android.provider.AlarmClock
 import android.provider.MediaStore
 import android.provider.Settings
+import android.util.Log
+import java.net.ConnectException
+import java.net.NoRouteToHostException
+import java.net.UnknownHostException
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -25,20 +29,64 @@ import java.util.Locale
  */
 object LyraDeviceController {
 
+    private const val TAG = "LyraDeviceController"
+
     const val OFFLINE_FALLBACK_MESSAGE =
         "Abhi internet nahi hai, par main torch, alarm, battery ya app open kar sakti hoon."
 
     @Volatile
     private var torchOn: Boolean = false
 
-    /** Checks active internet connectivity cheaply without making a network request. */
-    fun isOnline(context: Context): Boolean = runCatching {
-        val cm = context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
-            ?: return false
-        val net = cm.activeNetwork ?: return false
-        val caps = cm.getNetworkCapabilities(net) ?: return false
-        caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-    }.getOrDefault(false)
+    /**
+     * Checks active internet connectivity via ConnectivityManager (requires ACCESS_NETWORK_STATE).
+     * Fails open (returns true) on SecurityException or unexpected errors so API calls are never
+     * falsely blocked as "no internet".
+     */
+    fun isOnline(context: Context): Boolean {
+        return try {
+            val cm = context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                ?: return true
+            val net = cm.activeNetwork ?: return false
+            val caps = cm.getNetworkCapabilities(net) ?: return false
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        } catch (se: SecurityException) {
+            Log.w(TAG, "ACCESS_NETWORK_STATE missing/denied; assuming online", se)
+            true
+        } catch (e: Exception) {
+            Log.w(TAG, "Network check failed; assuming online", e)
+            true
+        }
+    }
+
+    /** Returns true only when the failure is a real DNS/connect/no-route outage (not HTTP/timeout/API errors). */
+    fun isNoInternetError(throwable: Throwable): Boolean {
+        var cur: Throwable? = throwable
+        var depth = 0
+        while (cur != null && depth < 6) {
+            if (cur is UnknownHostException || cur is ConnectException || cur is NoRouteToHostException) {
+                return true
+            }
+            cur = cur.cause
+            depth += 1
+        }
+        return false
+    }
+
+    /**
+     * Returns [OFFLINE_FALLBACK_MESSAGE] only when the device is truly offline or hit a DNS/connect error;
+     * otherwise returns a concise real API/error reason so online failures are never disguised as offline.
+     */
+    fun formatApiError(context: Context, throwable: Throwable): String {
+        if (!isOnline(context) || isNoInternetError(throwable)) {
+            return OFFLINE_FALLBACK_MESSAGE
+        }
+        val raw = throwable.message?.trim().orEmpty()
+        return if (raw.isNotEmpty()) {
+            "API error: ${raw.take(140)}"
+        } else {
+            "API error: ${throwable.javaClass.simpleName}"
+        }
+    }
 
     private val APP_PACKAGE_ALIASES = mapOf(
         "youtube" to listOf("com.google.android.youtube"),

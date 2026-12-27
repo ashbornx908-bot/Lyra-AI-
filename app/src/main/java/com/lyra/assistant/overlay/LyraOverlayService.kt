@@ -1174,10 +1174,11 @@ class LyraOverlayService : Service() {
                     LyraOverlayBus.emotion.value = parsed.emotion
                     Toast.makeText(this@LyraOverlayService, "${ytAgent.badge}: ${summary.take(90)}", Toast.LENGTH_SHORT).show()
                     speakFromOverlay(summary, parsed.emotion)
-                } catch (_: Exception) {
-                    val fallback = LyraLocalStore.randomOfflineReply()
-                    Toast.makeText(this@LyraOverlayService, fallback, Toast.LENGTH_SHORT).show()
-                    speakFromOverlay(fallback, LyraEmotion.CARING)
+                } catch (e: Exception) {
+                    android.util.Log.e("LyraOverlayService", "YouTube agent call failed", e)
+                    val msg = LyraDeviceController.formatApiError(applicationContext, e)
+                    Toast.makeText(this@LyraOverlayService, msg, Toast.LENGTH_SHORT).show()
+                    speakFromOverlay(msg, LyraEmotion.SERIOUS)
                 }
             }
             return
@@ -1210,9 +1211,10 @@ class LyraOverlayService : Service() {
                 Toast.makeText(this@LyraOverlayService, parsed.cleanText.take(120), Toast.LENGTH_SHORT).show()
                 speakFromOverlay(parsed.cleanText, parsed.emotion)
             } catch (e: Exception) {
-                val fallback = LyraLocalStore.randomOfflineReply()
-                Toast.makeText(this@LyraOverlayService, fallback, Toast.LENGTH_SHORT).show()
-                speakFromOverlay(fallback, LyraEmotion.CARING)
+                android.util.Log.e("LyraOverlayService", "Gemini reply failed", e)
+                val msg = LyraDeviceController.formatApiError(applicationContext, e)
+                Toast.makeText(this@LyraOverlayService, msg, Toast.LENGTH_SHORT).show()
+                speakFromOverlay(msg, LyraEmotion.SERIOUS)
             }
         }
     }
