@@ -329,19 +329,19 @@ class BackgroundMusicService : Service() {
                 LyraVoiceManager.configureMediaPlayer(this)
                 setOnPreparedListener { mp ->
                     mp.start()
-                    isPlaying = true
+                    Companion.isPlaying = true
                     hasTrack = true
                     updateNotification("Playing ($sourceLabel): $title", paused = false)
                     Log.d(TAG, "Background playback started: $title ($sourceLabel)")
                 }
                 setOnCompletionListener {
-                    isPlaying = false
+                    Companion.isPlaying = false
                     updateNotification("Finished: $title", paused = true)
                     stopSelf()
                 }
                 setOnErrorListener { _, what, extra ->
                     Log.e(TAG, "MediaPlayer error what=$what extra=$extra")
-                    isPlaying = false
+                    Companion.isPlaying = false
                     hasTrack = false
                     showToast("Gaana play nahi ho paaya (error $what)")
                     releasePlayerOnly()

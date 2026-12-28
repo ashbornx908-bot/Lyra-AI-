@@ -526,7 +526,7 @@ object YouTubeAgentRouter {
 
     /**
      * Launches YouTube directly using INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH with package
-     * "com.google.android.youtube", SearchManager.QUERY, and EXTRA_MEDIA_FOCUS = "vnd.android.cursor.item/*".
+     * "com.google.android.youtube", SearchManager.QUERY, and EXTRA_MEDIA_FOCUS set to the wildcard cursor item MIME type.
      * If YouTube lands on search results instead of auto-playing, triggers a delayed click
      * on the first video result via [LyraAccessibilityService].
      */
