@@ -210,6 +210,9 @@ fun LyraDashboardScreen(
 
     var pendingWakeStart by remember { mutableStateOf(false) }
     val wakeWordRunning by LyraOverlayBus.wakeWordRunning.collectAsState()
+    val wakeWordPrefEnabled = remember(wakeWordRunning) {
+        com.lyra.assistant.voice.LyraWakeWordService.isEnabledPref(context)
+    }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -545,8 +548,7 @@ fun LyraDashboardScreen(
                             if (visionMode == "SCREEN") {
                                 LyraOverlayService.sendAction(context, LyraOverlayService.ACTION_STOP_VISION)
                             } else {
-                                val mpm = context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-                                screenShareLauncher.launch(mpm.createScreenCaptureIntent())
+                                com.lyra.assistant.overlay.ScreenCapturePermissionActivity.launch(context)
                             }
                         },
                         shape = RoundedCornerShape(50),
@@ -644,7 +646,7 @@ fun LyraDashboardScreen(
             onToggleOverlay = onOrbToggleClick,
             onOpenAccessibility = { openAccessibilitySettings(ctx) },
             onOpenCreator = { showSettings = false; showCreator = true },
-            wakeWordEnabled = wakeWordRunning,
+            wakeWordEnabled = wakeWordRunning || wakeWordPrefEnabled,
             onToggleWakeWord = onWakeWordToggle
         )
     }

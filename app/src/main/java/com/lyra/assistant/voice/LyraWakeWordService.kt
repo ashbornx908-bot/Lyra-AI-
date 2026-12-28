@@ -92,8 +92,7 @@ class LyraWakeWordService : Service(), RecognitionListener {
     override fun onCreate() {
         super.onCreate()
         if (!hasMicPermission(this)) {
-            Log.w(TAG, "RECORD_AUDIO permission missing — stopping LyraWakeWordService")
-            setEnabledPref(this, false)
+            Log.w(TAG, "RECORD_AUDIO permission missing — pausing LyraWakeWordService (keeping user toggle ON)")
             stopSelf()
             return
         }
@@ -111,7 +110,6 @@ class LyraWakeWordService : Service(), RecognitionListener {
         }.isSuccess
 
         if (!started) {
-            setEnabledPref(this, false)
             stopSelf()
             return
         }
@@ -126,6 +124,7 @@ class LyraWakeWordService : Service(), RecognitionListener {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> {
+                // Only explicit user stop disables the SharedPreferences toggle
                 setEnabledPref(this, false)
                 stopSelf()
                 return START_NOT_STICKY
@@ -135,7 +134,14 @@ class LyraWakeWordService : Service(), RecognitionListener {
                 return START_STICKY
             }
             ACTION_RESUME -> {
-                resumeListening()
+                val delayMs = intent.getLongExtra(EXTRA_RESUME_DELAY_MS, 0L).coerceIn(0L, 5_000L)
+                if (delayMs > 0L) {
+                    mainHandler.removeCallbacks(safetyResumeRunnable)
+                    Log.d(TAG, "Scheduling Vosk resume in ${delayMs}ms (letting Android release mic)")
+                    mainHandler.postDelayed({ resumeListening() }, delayMs)
+                } else {
+                    resumeListening()
+                }
                 return START_STICKY
             }
         }
@@ -166,15 +172,16 @@ class LyraWakeWordService : Service(), RecognitionListener {
                 }
             },
             { exception ->
-                Log.e(TAG, "Failed to unpack Vosk model from assets/vosk-model", exception)
+                Log.e(TAG, "Failed to unpack Vosk model from assets/vosk-model — keeping service & toggle active", exception)
                 mainHandler.post {
                     Toast.makeText(
                         this,
-                        "Offline wake-word model load nahi hua",
+                        "Offline wake-word model load nahi hua, dobara try kar rahi hoon",
                         Toast.LENGTH_SHORT
                     ).show()
-                    setEnabledPref(this, false)
-                    stopSelf()
+                    isPaused = true
+                    mainHandler.removeCallbacks(safetyResumeRunnable)
+                    mainHandler.postDelayed(safetyResumeRunnable, 5_000L)
                 }
             }
         )
@@ -193,7 +200,11 @@ class LyraWakeWordService : Service(), RecognitionListener {
             service.startListening(this)
             Log.d(TAG, "Mic listening ACTIVE (grammar=$WAKE_GRAMMAR)")
         } catch (e: Exception) {
-            Log.e(TAG, "Could not start Vosk SpeechService", e)
+            // Do NOT disable toggle or stop service on AudioRecord/mic errors — retry cleanly
+            Log.e(TAG, "Could not start Vosk SpeechService — will retry", e)
+            isPaused = true
+            mainHandler.removeCallbacks(safetyResumeRunnable)
+            mainHandler.postDelayed(safetyResumeRunnable, 1_000L)
         }
     }
 
@@ -201,9 +212,9 @@ class LyraWakeWordService : Service(), RecognitionListener {
         isPaused = true
         mainHandler.removeCallbacks(safetyResumeRunnable)
         stopVoskAudioOnly()
-        // Safety net in case the user never speaks or closes the screen after waking
+        // Keep foreground service & toggle ON; safety net polls until Live Orb closes
         mainHandler.postDelayed(safetyResumeRunnable, SAFETY_RESUME_DELAY_MS)
-        Log.d(TAG, "Vosk wake-word listener PAUSED (AudioRecord released)")
+        Log.d(TAG, "Vosk wake-word listener PAUSED (AudioRecord released, toggle stays ON)")
     }
 
     private fun resumeListening() {
@@ -426,6 +437,8 @@ class LyraWakeWordService : Service(), RecognitionListener {
         const val ACTION_PAUSE = "com.lyra.assistant.wake.PAUSE"
         const val ACTION_RESUME = "com.lyra.assistant.wake.RESUME"
         const val EXTRA_WAKE_TRIGGER = "extra_wake_trigger"
+        const val EXTRA_RESUME_DELAY_MS = "extra_resume_delay_ms"
+        const val POST_OVERLAY_RESUME_DELAY_MS = 600L
 
         @Volatile
         var isRunning: Boolean = false
@@ -471,12 +484,25 @@ class LyraWakeWordService : Service(), RecognitionListener {
             }
         }
 
-        fun resume(context: Context) {
-            if (!isRunning || !isEnabledPref(context)) return
+        fun resume(context: Context, delayMs: Long = 0L) {
+            if (!isEnabledPref(context)) return
+            if (!isRunning) {
+                if (hasMicPermission(context)) {
+                    runCatching {
+                        ContextCompat.startForegroundService(
+                            context,
+                            Intent(context, LyraWakeWordService::class.java)
+                        )
+                    }
+                }
+                return
+            }
             runCatching {
-                context.startService(
-                    Intent(context, LyraWakeWordService::class.java).setAction(ACTION_RESUME)
-                )
+                val intent = Intent(context, LyraWakeWordService::class.java).apply {
+                    action = ACTION_RESUME
+                    if (delayMs > 0L) putExtra(EXTRA_RESUME_DELAY_MS, delayMs)
+                }
+                context.startService(intent)
             }
         }
     }

@@ -1,5 +1,13 @@
 package com.lyra.assistant.ai
 
+import android.app.SearchManager
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import android.provider.MediaStore
+import com.lyra.assistant.actions.LyraAccessibilityService
 import java.util.Locale
 import java.util.UUID
 
@@ -494,12 +502,81 @@ object YouTubeAgentRouter {
     private val SUMMARY_LINE_REGEX = Regex("""(?im)^summary\s*:\s*(.+)$""")
 
     /**
+     * Returns true when the user explicitly asks to play/search a song or video on YouTube
+     * so creator agents (like yt-viral / yt-script) never hijack playback commands.
+     */
+    fun isDirectYouTubePlaybackRequest(rawText: String): Boolean {
+        val lower = rawText.trim().lowercase(Locale.ROOT)
+        if (!lower.contains("youtube")) return false
+        return lower.contains("play") || lower.contains("chalao") ||
+            lower.contains("bajao") || lower.contains("lagao") ||
+            lower.contains("dikhao") || lower.contains("sunao") ||
+            lower.contains("search")
+    }
+
+    /** Extracts the song or video name from an explicit YouTube play request. */
+    fun extractYouTubePlayQuery(rawText: String): String {
+        return rawText.trim()
+            .replaceFirst(Regex("(?i)(search youtube for|youtube par search|youtube pe search|youtube par|youtube pe|play)"), "")
+            .replace(Regex("(?i)\\b(on|in|par|pe)?\\s*youtube\\b"), " ")
+            .replace(Regex("(?i)\\b(play|chalao|bajao|search|dikhao|lagao|sunao|video|song|gaana)\\b"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+    }
+
+    /**
+     * Launches YouTube directly using INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH with package
+     * "com.google.android.youtube", SearchManager.QUERY, and EXTRA_MEDIA_FOCUS = "vnd.android.cursor.item/*".
+     * If YouTube lands on search results instead of auto-playing, triggers a delayed click
+     * on the first video result via [LyraAccessibilityService].
+     */
+    fun launchYouTubeDirectPlay(context: Context, query: String): String {
+        val q = query.trim().ifEmpty { "trending music" }
+        val playIntent = Intent(MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH).apply {
+            setPackage("com.google.android.youtube")
+            putExtra(MediaStore.EXTRA_MEDIA_FOCUS, "vnd.android.cursor.item/*")
+            putExtra(SearchManager.QUERY, q)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val searchIntent = Intent(Intent.ACTION_SEARCH).apply {
+            setPackage("com.google.android.youtube")
+            putExtra("query", q)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val webIntent = Intent(
+            Intent.ACTION_VIEW,
+            Uri.parse("https://www.youtube.com/results?search_query=" + Uri.encode(q))
+        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+
+        val launched = when {
+            runCatching { context.startActivity(playIntent) }.isSuccess -> "app"
+            runCatching { context.startActivity(searchIntent) }.isSuccess -> "search"
+            runCatching { context.startActivity(webIntent) }.isSuccess -> "web"
+            else -> return "YouTube open nahi ho paaya Boss."
+        }
+
+        if (launched != "web" && LyraAccessibilityService.instance != null) {
+            Handler(Looper.getMainLooper()).postDelayed({
+                runCatching {
+                    LyraAccessibilityService.instance?.playFirstMediaResult("com.google.android.youtube")
+                }
+            }, 2_200L)
+        }
+        return when (launched) {
+            "app" -> "YouTube par '$q' chala rahi hoon!"
+            "search" -> "YouTube par '$q' search kar rahi hoon, abhi play karti hoon!"
+            else -> "YouTube browser mein '$q' khol diya."
+        }
+    }
+
+    /**
      * Returns the matched [YouTubeAgent] for natural English/Hinglish prompts,
      * or null so Lyra responds normally.
      */
     fun detectIntent(rawText: String): YouTubeAgent? {
         val lower = rawText.trim().lowercase(Locale.ROOT)
         if (lower.isEmpty()) return null
+        if (isDirectYouTubePlaybackRequest(lower)) return null
 
         for (rule in INTENT_RULES) {
             if (rule.exactPhrases.any { lower.contains(it) }) return rule.agent

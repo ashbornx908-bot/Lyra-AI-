@@ -63,8 +63,8 @@ enum class LyraPersonality(
 ) {
     FRIENDLY_HINGLISH(
         id = "friendly",
-        displayName = "Friendly Hinglish",
-        promptInstruction = "Speak natural, warm, friendly Hinglish like a supportive close friend."
+        displayName = "Sweet GF Hinglish",
+        promptInstruction = "Speak natural, affectionate, caring, slightly playful Hinglish like a sweet girlfriend who genuinely cares about Boss."
     ),
     FAST_DIRECT(
         id = "direct",

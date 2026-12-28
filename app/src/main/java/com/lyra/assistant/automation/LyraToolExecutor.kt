@@ -42,6 +42,10 @@ class LyraToolExecutor(
             "web_search" -> webSearch(args.optString("query"))
             "search_youtube", "play_youtube" -> playYouTube(args.optString("query"))
             "play_spotify" -> playSpotify(args.optString("query"))
+            "playMusic", "play_music" -> com.lyra.assistant.music.BackgroundMusicService.play(context, args.optString("query"))
+            "pauseMusic", "pause_music" -> com.lyra.assistant.music.BackgroundMusicService.pause(context)
+            "resumeMusic", "resume_music" -> com.lyra.assistant.music.BackgroundMusicService.resume(context)
+            "stopMusic", "stop_music" -> com.lyra.assistant.music.BackgroundMusicService.stop(context)
             "send_email" -> sendEmail(args.optString("to"), args.optString("subject"), args.optString("body"))
             "create_meeting" -> createMeeting(
                 args.optString("title"),

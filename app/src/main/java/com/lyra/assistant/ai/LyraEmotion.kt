@@ -97,6 +97,30 @@ enum class LyraEmotion(
         accentColor = Color(0xFFFF80AB),
         speedMultiplier = 1.75f,
         glowAlpha = 0.72f
+    ),
+    BLUSH(
+        tag = "BLUSH",
+        emoji = "😳",
+        label = "Blush",
+        pitch = 1.06f,
+        speechRate = 0.94f,
+        primaryColor = Color(0xFFFF80AB),
+        secondaryColor = Color(0xFFFFAB91),
+        accentColor = Color(0xFFF8BBD0),
+        speedMultiplier = 0.85f,
+        glowAlpha = 0.56f
+    ),
+    SLEEPY(
+        tag = "SLEEPY",
+        emoji = "🥱",
+        label = "Sleepy",
+        pitch = 0.93f,
+        speechRate = 0.86f,
+        primaryColor = Color(0xFF818CF8),
+        secondaryColor = Color(0xFFC4B5FD),
+        accentColor = Color(0xFFA5B4FC),
+        speedMultiplier = 0.50f,
+        glowAlpha = 0.36f
     );
 
     fun hexColors(): IntArray = intArrayOf(
@@ -119,9 +143,11 @@ enum class LyraEmotion(
             "HAPPY", "EXCITED", "JOY", "CHEERFUL" -> HAPPY
             "THINKING", "CURIOUS", "ANALYTICAL" -> THINKING
             "CARING", "WARM", "SUPPORTIVE", "EMPATHETIC" -> CARING
-            "PLAYFUL", "FUNNY", "CHEEKY", "LIGHTHEARTED" -> PLAYFUL
+            "PLAYFUL", "FUNNY", "CHEEKY", "LIGHTHEARTED", "TEASING" -> PLAYFUL
             "SERIOUS", "CALM", "FOCUSED", "DIRECT" -> SERIOUS
             "SURPRISED", "AMAZED", "WHOA" -> SURPRISED
+            "BLUSH", "SHY", "AFFECTIONATE", "LOVE", "SWEET" -> BLUSH
+            "SLEEPY", "TIRED", "SOFT", "COZY" -> SLEEPY
             else -> NEUTRAL
         }
     }
@@ -136,7 +162,7 @@ object EmotionParser {
     private val LEADING_TAG_REGEX = Regex("""^\s*\*{0,2}\[([A-Za-z_]+)\]\*{0,2}\s*""")
     private val STRICT_BRACKET_REGEX = Regex("""\[.*?\]\s*""")
     private val CODE_BLOCK_REGEX = Regex("""```[\s\S]*?```""")
-    private val EMOTION_TAG_ONLY_REGEX = Regex("""\[(?:HAPPY|THINKING|CARING|PLAYFUL|SERIOUS|SURPRISED|NEUTRAL|EXCITED|CALM|WARM|CURIOUS|SAD|ANGRY|PROUD)\]""", RegexOption.IGNORE_CASE)
+    private val EMOTION_TAG_ONLY_REGEX = Regex("""\[(?:HAPPY|THINKING|CARING|PLAYFUL|SERIOUS|SURPRISED|BLUSH|SLEEPY|NEUTRAL|EXCITED|CALM|WARM|CURIOUS|SAD|ANGRY|PROUD|SHY|TIRED|COZY)\]""", RegexOption.IGNORE_CASE)
 
     /** Strictly removes ALL bracketed tags like [PLAYFUL], [HAPPY], etc. (for single-line labels/captions). */
     fun stripAllTags(raw: String): String =

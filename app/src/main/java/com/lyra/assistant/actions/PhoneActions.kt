@@ -80,10 +80,33 @@ object PhoneActions {
             return openIntent(context, Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS), "Accessibility settings khol diya. Wahan Lyra enable kar do.")
         }
 
-        // --- Instant Media Playback Controls (works with YouTube, Spotify, etc.) ---
+        // --- Instant Media Playback Controls (BackgroundMusicService first, then YouTube/Spotify) ---
         if (lower == "pause" || lower == "pause music" || lower == "pause song" || lower == "pause video" ||
-            lower == "resume" || lower == "play" || lower == "gaana roko" || lower == "video roko" || lower == "gaana chalu karo"
+            lower == "gaana roko" || lower == "music pause"
         ) {
+            if (com.lyra.assistant.music.BackgroundMusicService.isPlaying) {
+                com.lyra.assistant.music.BackgroundMusicService.pause(context)
+                return "Gaana pause kar diya Boss!"
+            }
+            return sendMediaKey(context, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, "Media play/pause kar diya!")
+        }
+        if (lower == "resume" || lower == "resume music" || lower == "resume song" ||
+            lower == "gaana chalu karo" || lower == "gaana resume"
+        ) {
+            if (com.lyra.assistant.music.BackgroundMusicService.hasTrack) {
+                com.lyra.assistant.music.BackgroundMusicService.resume(context)
+                return "Gaana phir se chala diya!"
+            }
+            return sendMediaKey(context, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, "Media play/pause kar diya!")
+        }
+        if (lower == "stop music" || lower == "stop song" || lower == "gaana band" || lower == "gaana band karo" || lower == "music band karo") {
+            if (com.lyra.assistant.music.BackgroundMusicService.hasTrack || com.lyra.assistant.music.BackgroundMusicService.isPlaying) {
+                com.lyra.assistant.music.BackgroundMusicService.stop(context)
+                return "Background gaana band kar diya!"
+            }
+            return sendMediaKey(context, KeyEvent.KEYCODE_MEDIA_STOP, "Media stop kar diya!")
+        }
+        if (lower == "play" || lower == "video roko") {
             return sendMediaKey(context, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, "Media play/pause kar diya!")
         }
         if (lower == "next song" || lower == "next video" || lower == "next" || lower.contains("agla gaana") || lower.contains("next track")) {
@@ -138,9 +161,17 @@ object PhoneActions {
             return null
         }
 
-        // --- Spotify / Music Auto-Play ---
-        if (lower.contains("spotify") || lower.contains("gaana bajao") || lower.contains("koi song") || lower.contains("music play")) {
-            val isRandom = lower.contains("random") || lower.contains("any song") || lower.contains("koi bhi") || lower.contains("gaana bajao")
+        // --- Explicit YouTube Play / Search (uses INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH + Accessibility fallback) ---
+        if (com.lyra.assistant.ai.YouTubeAgentRouter.isDirectYouTubePlaybackRequest(text)) {
+            val query = com.lyra.assistant.ai.YouTubeAgentRouter.extractYouTubePlayQuery(text)
+            if (query.isNotEmpty()) {
+                return com.lyra.assistant.ai.YouTubeAgentRouter.launchYouTubeDirectPlay(context, query)
+            }
+        }
+
+        // --- Explicit Spotify Play ---
+        if (lower.contains("spotify")) {
+            val isRandom = lower.contains("random") || lower.contains("any song") || lower.contains("koi bhi")
             val query = if (isRandom) {
                 "top hits"
             } else {
@@ -173,38 +204,16 @@ object PhoneActions {
             }
         }
 
-        // --- YouTube Play / Search ---
-        if (lower.contains("youtube") && (
-                lower.contains("play") || lower.contains("chalao") || lower.contains("bajao") ||
-                    lower.contains("search") || lower.contains("dikhao") || lower.contains("lagao")
-                )
+        // --- Background Music Play (no Spotify or YouTube UI opened!) ---
+        if ((lower.contains("gaana") || lower.contains("song") || lower.contains("music")) &&
+            (lower.contains("play") || lower.contains("bajao") || lower.contains("chalao") || lower.contains("sunao") || lower.contains("lagao"))
         ) {
-            val query = text.replaceFirst(Regex("(?i)(search youtube for|youtube par search|youtube pe search|youtube par|youtube pe|play)"), "")
-                .replace(Regex("(?i)\\b(on|in|par|pe)?\\s*youtube\\b"), " ")
-                .replace(Regex("(?i)\\b(play|chalao|bajao|search|dikhao|lagao|video)\\b"), " ")
+            val query = text.replace(Regex("(?i)\\b(play|bajao|chalao|sunao|lagao|gaana|song|music|in background|background mein|background pe|koi|ek)\\b"), " ")
                 .replace(Regex("\\s+"), " ")
                 .trim()
             if (query.isNotEmpty()) {
-                val playIntent = Intent(MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH).apply {
-                    setPackage("com.google.android.youtube")
-                    putExtra(MediaStore.EXTRA_MEDIA_FOCUS, "vnd.android.cursor.item/*")
-                    putExtra(SearchManager.QUERY, query)
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
-                val searchIntent = Intent(Intent.ACTION_SEARCH).apply {
-                    setPackage("com.google.android.youtube")
-                    putExtra("query", query)
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
-                return when {
-                    runCatching { context.startActivity(playIntent) }.isSuccess -> "YouTube par '$query' chala rahi hoon!"
-                    runCatching { context.startActivity(searchIntent) }.isSuccess -> "YouTube par '$query' search kar rahi hoon."
-                    else -> openIntent(
-                        context,
-                        Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com/results?search_query=" + Uri.encode(query))),
-                        "YouTube par '$query' khol diya."
-                    )
-                }
+                com.lyra.assistant.music.BackgroundMusicService.play(context, query)
+                return "Background mein '$query' chala rahi hoon Boss!"
             }
         }
         if (lower.startsWith("search google for ") || lower.startsWith("google par search ") || lower.startsWith("search for ")) {

@@ -331,7 +331,7 @@ class LyraOverlayService : Service() {
         startForegroundCompat()
         if (!Settings.canDrawOverlays(this)) {
             resetOverlayBusFlags()
-            com.lyra.assistant.voice.LyraWakeWordService.resume(applicationContext)
+            com.lyra.assistant.voice.LyraWakeWordService.resume(applicationContext, com.lyra.assistant.voice.LyraWakeWordService.POST_OVERLAY_RESUME_DELAY_MS)
             stopSelf()
             return
         }
@@ -369,7 +369,7 @@ class LyraOverlayService : Service() {
                             LyraOverlayBus.state.value = LyraState.IDLE
                         }
                         if (!isLiveModeActive) {
-                            com.lyra.assistant.voice.LyraWakeWordService.resume(applicationContext)
+                            com.lyra.assistant.voice.LyraWakeWordService.resume(applicationContext, com.lyra.assistant.voice.LyraWakeWordService.POST_OVERLAY_RESUME_DELAY_MS)
                         }
                     }
                 }
@@ -381,6 +381,9 @@ class LyraOverlayService : Service() {
         LyraOverlayBus.running.value = true
         setLiveMode(true)
         visionHelper = LiveVisionHelper(applicationContext) { jpeg ->
+            liveClient?.sendJpegFrame(jpeg)
+        }
+        ScreenCaptureService.frameListener = { jpeg ->
             liveClient?.sendJpegFrame(jpeg)
         }
         scope.launch {
@@ -442,10 +445,14 @@ class LyraOverlayService : Service() {
                     stopLiveModeAndSpeech()
                     runCatching { liveClient?.disconnect() }
                     runCatching { visionHelper?.stopAll() }
+                    runCatching { ScreenCaptureService.stop(applicationContext) }
                     LyraOverlayBus.liveConnected.value = false
                     LyraOverlayBus.isAudioPlaying.value = false
                     LyraOverlayBus.visionMode.value = "OFF"
-                    com.lyra.assistant.voice.LyraWakeWordService.resume(applicationContext)
+                    com.lyra.assistant.voice.LyraWakeWordService.resume(
+                        applicationContext,
+                        com.lyra.assistant.voice.LyraWakeWordService.POST_OVERLAY_RESUME_DELAY_MS
+                    )
                 }
             }
         }
@@ -483,21 +490,25 @@ class LyraOverlayService : Service() {
                 }
                 return START_STICKY
             }
+            ACTION_REQUEST_SCREEN_SHARE -> {
+                // Never call createScreenCaptureIntent() inside LyraOverlayService; delegate to transparent Activity
+                ScreenCapturePermissionActivity.launch(this)
+                return START_STICKY
+            }
             ACTION_START_SCREEN_SHARE -> {
                 val code = intent.getIntExtra(EXTRA_PROJECTION_CODE, Activity.RESULT_CANCELED)
                 @Suppress("DEPRECATION")
                 val data = intent.getParcelableExtra<Intent>(EXTRA_PROJECTION_DATA)
                 if (code == Activity.RESULT_OK && data != null) {
-                    hasMediaProjectionFgs = true
-                    startForegroundCompat()
-                    val ok = visionHelper?.startScreenShare(code, data) == true
-                    LyraOverlayBus.visionMode.value = if (ok) "SCREEN" else "OFF"
-                    Toast.makeText(this, if (ok) "Screen share ON (1 FPS)" else "Screen share failed", Toast.LENGTH_SHORT).show()
+                    ScreenCaptureService.start(this, code, data)
+                } else {
+                    ScreenCapturePermissionActivity.launch(this)
                 }
                 return START_STICKY
             }
             ACTION_STOP_VISION -> {
                 visionHelper?.stopAll()
+                ScreenCaptureService.stop(this)
                 LyraOverlayBus.visionMode.value = "OFF"
                 return START_STICKY
             }
@@ -547,6 +558,8 @@ class LyraOverlayService : Service() {
     override fun onDestroy() {
         stopLiveModeAndSpeech()
         mainHandler.removeCallbacksAndMessages(null)
+        ScreenCaptureService.frameListener = null
+        runCatching { ScreenCaptureService.stop(applicationContext) }
         runCatching { visionHelper?.release() }
         visionHelper = null
         runCatching { liveClient?.release() }
@@ -567,7 +580,10 @@ class LyraOverlayService : Service() {
         hudMuteView = null
         orbView = null
         resetOverlayBusFlags()
-        com.lyra.assistant.voice.LyraWakeWordService.resume(applicationContext)
+        com.lyra.assistant.voice.LyraWakeWordService.resume(
+            applicationContext,
+            com.lyra.assistant.voice.LyraWakeWordService.POST_OVERLAY_RESUME_DELAY_MS
+        )
         super.onDestroy()
     }
 
@@ -771,7 +787,7 @@ class LyraOverlayService : Service() {
                             startContinuousListening()
                         } else {
                             setLiveMode(false)
-                            com.lyra.assistant.voice.LyraWakeWordService.resume(applicationContext)
+                            com.lyra.assistant.voice.LyraWakeWordService.resume(applicationContext, com.lyra.assistant.voice.LyraWakeWordService.POST_OVERLAY_RESUME_DELAY_MS)
                         }
                     }
                 }
@@ -857,7 +873,7 @@ class LyraOverlayService : Service() {
                                 ).show()
                             } else if (isLiveModeActive) {
                                 stopLiveModeAndSpeech()
-                                com.lyra.assistant.voice.LyraWakeWordService.resume(applicationContext)
+                                com.lyra.assistant.voice.LyraWakeWordService.resume(applicationContext, com.lyra.assistant.voice.LyraWakeWordService.POST_OVERLAY_RESUME_DELAY_MS)
                                 Toast.makeText(this, "Live Mode paused (tap to resume)", Toast.LENGTH_SHORT).show()
                             } else {
                                 LyraOverlayBus.muted.value = false
@@ -928,7 +944,7 @@ class LyraOverlayService : Service() {
             }
         }.onFailure {
             resetOverlayBusFlags()
-            com.lyra.assistant.voice.LyraWakeWordService.resume(applicationContext)
+            com.lyra.assistant.voice.LyraWakeWordService.resume(applicationContext, com.lyra.assistant.voice.LyraWakeWordService.POST_OVERLAY_RESUME_DELAY_MS)
             stopSelf()
         }
     }
@@ -941,7 +957,7 @@ class LyraOverlayService : Service() {
         ) == PackageManager.PERMISSION_GRANTED
         if (!hasMic) {
             setLiveMode(false)
-            com.lyra.assistant.voice.LyraWakeWordService.resume(applicationContext)
+            com.lyra.assistant.voice.LyraWakeWordService.resume(applicationContext, com.lyra.assistant.voice.LyraWakeWordService.POST_OVERLAY_RESUME_DELAY_MS)
             Toast.makeText(this, "Live Orb mic ke liye Microphone permission do", Toast.LENGTH_SHORT).show()
             return
         }
@@ -1311,6 +1327,7 @@ class LyraOverlayService : Service() {
         const val ACTION_STOP = "com.lyra.assistant.overlay.STOP"
         const val ACTION_TOGGLE_MUTE = "com.lyra.assistant.overlay.TOGGLE_MUTE"
         const val ACTION_TOGGLE_CAMERA = "com.lyra.assistant.overlay.TOGGLE_CAMERA"
+        const val ACTION_REQUEST_SCREEN_SHARE = "com.lyra.assistant.overlay.REQUEST_SCREEN_SHARE"
         const val ACTION_START_SCREEN_SHARE = "com.lyra.assistant.overlay.START_SCREEN_SHARE"
         const val ACTION_STOP_VISION = "com.lyra.assistant.overlay.STOP_VISION"
         const val EXTRA_TOGGLE_LISTEN = "com.lyra.assistant.TOGGLE_LISTEN"
