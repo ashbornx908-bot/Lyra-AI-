@@ -16,11 +16,13 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.provider.Settings
 import android.util.Log
 import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.lyra.assistant.MainActivity
+import com.lyra.assistant.overlay.LyraOverlayService
 import com.lyra.assistant.ui.LyraOverlayBus
 import org.json.JSONObject
 import org.vosk.LibVosk
@@ -59,6 +61,7 @@ class LyraWakeWordService : Service(), RecognitionListener {
 
     private val safetyResumeRunnable: Runnable = Runnable {
         if (destroyed || !isPaused) return@Runnable
+        clearStaleOverlayFlagsIfDead()
         if (!LyraOverlayBus.isAudioPlaying.value &&
             !LyraOverlayBus.appMicActive.value &&
             !LyraOverlayBus.isLiveModeActive.value &&
@@ -69,6 +72,18 @@ class LyraWakeWordService : Service(), RecognitionListener {
         } else {
             // Keep checking periodically instead of leaving Vosk permanently paused
             mainHandler.postDelayed(safetyResumeRunnable, SAFETY_POLL_MS)
+        }
+    }
+
+    /** Clears stuck overlay bus flags if LyraOverlayService is no longer alive. */
+    private fun clearStaleOverlayFlagsIfDead() {
+        if (!LyraOverlayService.isServiceRunning && LyraOverlayBus.running.value) {
+            Log.w(TAG, "Clearing stale LyraOverlayBus.running=true (overlay service not running)")
+            LyraOverlayBus.running.value = false
+            LyraOverlayBus.isLiveModeActive.value = false
+            LyraOverlayBus.continuousMode.value = false
+            LyraOverlayBus.liveConnected.value = false
+            LyraOverlayBus.isAudioPlaying.value = false
         }
     }
 
@@ -104,6 +119,7 @@ class LyraWakeWordService : Service(), RecognitionListener {
         isRunning = true
         LyraOverlayBus.wakeWordRunning.value = true
         setEnabledPref(this, true)
+        Log.d(TAG, "Service started (foregroundServiceType=microphone)")
         unpackAndStartVosk()
     }
 
@@ -175,7 +191,7 @@ class LyraWakeWordService : Service(), RecognitionListener {
             speechService = service
             isPaused = false
             service.startListening(this)
-            Log.d(TAG, "Vosk wake-word listener ACTIVE (grammar=$WAKE_GRAMMAR)")
+            Log.d(TAG, "Mic listening ACTIVE (grammar=$WAKE_GRAMMAR)")
         } catch (e: Exception) {
             Log.e(TAG, "Could not start Vosk SpeechService", e)
         }
@@ -187,12 +203,13 @@ class LyraWakeWordService : Service(), RecognitionListener {
         stopVoskAudioOnly()
         // Safety net in case the user never speaks or closes the screen after waking
         mainHandler.postDelayed(safetyResumeRunnable, SAFETY_RESUME_DELAY_MS)
-        Log.d(TAG, "Vosk wake-word listener PAUSED")
+        Log.d(TAG, "Vosk wake-word listener PAUSED (AudioRecord released)")
     }
 
     private fun resumeListening() {
         if (destroyed || !hasMicPermission(this)) return
         mainHandler.removeCallbacks(safetyResumeRunnable)
+        clearStaleOverlayFlagsIfDead()
         if (LyraOverlayBus.appMicActive.value ||
             LyraOverlayBus.isAudioPlaying.value ||
             LyraOverlayBus.isLiveModeActive.value ||
@@ -229,18 +246,27 @@ class LyraWakeWordService : Service(), RecognitionListener {
     override fun onPartialResult(hypothesis: String?) {
         if (isPaused || hypothesis.isNullOrBlank()) return
         val text = extractField(hypothesis, "partial")
+        if (text.isNotEmpty() && text != "[unk]") {
+            Log.d(TAG, "Partial heard: '$text'")
+        }
         checkWakePhrase(text)
     }
 
     override fun onResult(hypothesis: String?) {
         if (isPaused || hypothesis.isNullOrBlank()) return
         val text = extractField(hypothesis, "text")
+        if (text.isNotEmpty() && text != "[unk]") {
+            Log.d(TAG, "Result heard: '$text'")
+        }
         checkWakePhrase(text)
     }
 
     override fun onFinalResult(hypothesis: String?) {
         if (isPaused || hypothesis.isNullOrBlank()) return
         val text = extractField(hypothesis, "text")
+        if (text.isNotEmpty() && text != "[unk]") {
+            Log.d(TAG, "Final heard: '$text'")
+        }
         checkWakePhrase(text)
     }
 
@@ -275,26 +301,39 @@ class LyraWakeWordService : Service(), RecognitionListener {
         if (now - lastTriggerMs < TRIGGER_COOLDOWN_MS) return
         lastTriggerMs = now
 
-        Log.d(TAG, "Wake phrase detected: '$normalized'")
+        Log.d(TAG, "Wake-word MATCHED: '$normalized'")
         mainHandler.post { handleWakeDetected() }
     }
 
     private fun handleWakeDetected() {
-        // 1. Immediately pause & release mic so Vosk never hears Lyra or blocks SpeechRecognizer
+        // 1. Check overlay permission first so we can render Live Orb directly over Home screen
+        if (!Settings.canDrawOverlays(this)) {
+            Log.w(TAG, "Overlay permission missing (SYSTEM_ALERT_WINDOW) — cannot launch Live Orb")
+            Toast.makeText(
+                this,
+                "Overlay permission enable karo 'Hey Lyra' Live Orb ke liye",
+                Toast.LENGTH_SHORT
+            ).show()
+            return
+        }
+
+        // 2. Immediately pause & release AudioRecord so there is no mic clash with Live Orb
         pauseListening()
 
-        // 2. Play soft acknowledgment chime on STREAM_MUSIC
+        // 3. Play soft acknowledgment chime on STREAM_MUSIC
         playSoftChime()
 
-        // 3. Bring MainActivity to foreground and trigger active listening
-        val launchIntent = Intent(this, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or
-                Intent.FLAG_ACTIVITY_SINGLE_TOP or
-                Intent.FLAG_ACTIVITY_CLEAR_TOP
-            putExtra(EXTRA_WAKE_TRIGGER, true)
+        // 4. Launch floating Live Orb overlay directly over the Home screen (no MainActivity needed)
+        val overlayIntent = Intent(this, LyraOverlayService::class.java).apply {
+            putExtra(LyraOverlayService.EXTRA_START_LIVE_MODE, true)
         }
-        runCatching { startActivity(launchIntent) }
-            .onFailure { Log.w(TAG, "Could not launch MainActivity from wake word", it) }
+        runCatching {
+            ContextCompat.startForegroundService(this, overlayIntent)
+            Log.d(TAG, "Overlay launched (EXTRA_START_LIVE_MODE=true)")
+        }.onFailure {
+            Log.e(TAG, "Failed to launch LyraOverlayService from wake word", it)
+            resumeListening()
+        }
     }
 
     private fun playSoftChime() {
@@ -354,26 +393,29 @@ class LyraWakeWordService : Service(), RecognitionListener {
         stopVoskAudioOnly()
         runCatching { model?.close() }
         model = null
+        Log.d(TAG, "Service destroyed")
         super.onDestroy()
     }
 
     companion object {
-        private const val TAG = "LyraWakeWordService"
+        private const val TAG = "LYRA_WAKE"
         private const val CHANNEL_ID = "lyra_vosk_wake_word"
         private const val NOTIF_ID = 4102
         private const val PREFS_NAME = "lyra_prefs"
         private const val PREF_WAKE_ENABLED = "wake_word_enabled"
         private const val SAMPLE_RATE = 16000.0f
         private const val WAKE_GRAMMAR =
-            "[\"hey lyra\", \"hi lyra\", \"hey laira\", \"a lyra\", \"lyra\", \"laira\", \"hey lyara\", \"lyara\", \"[unk]\"]"
+            "[\"hey lyra\", \"hi lyra\", \"hey laira\", \"a lyra\", \"hey lara\", \"lyra\", \"laira\", \"lara\", \"hey lyara\", \"lyara\", \"[unk]\"]"
         private val WAKE_PHRASES = listOf(
             "hey lyra",
             "hi lyra",
             "hey laira",
             "a lyra",
+            "hey lara",
             "hey lyara",
             "lyra",
             "laira",
+            "lara",
             "lyara"
         )
         private const val TRIGGER_COOLDOWN_MS = 2_500L

@@ -165,6 +165,7 @@ class LyraOverlayService : Service() {
     }
 
     private fun resetOverlayBusFlags() {
+        isServiceRunning = false
         setLiveMode(false)
         overlayTtsSpeaking = false
         mainHandler.removeCallbacks(ttsWatchdogRunnable)
@@ -376,6 +377,7 @@ class LyraOverlayService : Service() {
             moodProvider = { LyraOverlayBus.mood.value }
         )
         com.lyra.assistant.voice.LyraWakeWordService.pause(applicationContext)
+        isServiceRunning = true
         LyraOverlayBus.running.value = true
         setLiveMode(true)
         visionHelper = LiveVisionHelper(applicationContext) { jpeg ->
@@ -501,10 +503,22 @@ class LyraOverlayService : Service() {
             }
         }
         startForegroundCompat()
+        isServiceRunning = true
+        LyraOverlayBus.running.value = true
         if (orbView == null && Settings.canDrawOverlays(this)) {
             addViews()
         }
-        if (liveClient?.isConnected() != true && !isLiveModeActive) {
+        val startLiveMode = intent?.getBooleanExtra(EXTRA_START_LIVE_MODE, false) == true
+        if (startLiveMode) {
+            android.util.Log.d("LYRA_WAKE", "LyraOverlayService received EXTRA_START_LIVE_MODE=true")
+            LyraOverlayBus.muted.value = false
+            if (liveClient?.isConnected() != true && !isLiveModeActive) {
+                setLiveMode(true)
+                startLiveOrFallback()
+            } else if (liveClient == null && !isListening && !isOverlayBusy()) {
+                startLiveOrFallback()
+            }
+        } else if (liveClient?.isConnected() != true && !isLiveModeActive) {
             setLiveMode(true)
             startLiveOrFallback()
         }
@@ -1300,8 +1314,13 @@ class LyraOverlayService : Service() {
         const val ACTION_START_SCREEN_SHARE = "com.lyra.assistant.overlay.START_SCREEN_SHARE"
         const val ACTION_STOP_VISION = "com.lyra.assistant.overlay.STOP_VISION"
         const val EXTRA_TOGGLE_LISTEN = "com.lyra.assistant.TOGGLE_LISTEN"
+        const val EXTRA_START_LIVE_MODE = "extra_start_live_mode"
         const val EXTRA_PROJECTION_CODE = "extra_projection_code"
         const val EXTRA_PROJECTION_DATA = "extra_projection_data"
+
+        @Volatile
+        var isServiceRunning: Boolean = false
+            private set
 
         fun start(context: Context) {
             ContextCompat.startForegroundService(context, Intent(context, LyraOverlayService::class.java))
