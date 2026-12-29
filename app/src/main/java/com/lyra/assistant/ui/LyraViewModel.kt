@@ -26,6 +26,7 @@ import com.lyra.assistant.ai.LyraEmotion
 import com.lyra.assistant.ai.LyraLocalStore
 import com.lyra.assistant.ai.LyraMemoryStore
 import com.lyra.assistant.ai.LyraPersonality
+import com.lyra.assistant.ai.LyraVoiceManager
 import com.lyra.assistant.ai.LyraWeatherClient
 import com.lyra.assistant.ai.MemoryItem
 import com.lyra.assistant.ai.MoodState
