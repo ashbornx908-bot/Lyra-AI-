@@ -1,6 +1,7 @@
 package com.lyra.assistant.voice
 
 import android.Manifest
+import android.app.AlarmManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -8,6 +9,7 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.os.SystemClock
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.media.AudioManager
@@ -117,6 +119,7 @@ class LyraWakeWordService : Service(), RecognitionListener {
         isRunning = true
         LyraOverlayBus.wakeWordRunning.value = true
         setEnabledPref(this, true)
+        WakeWordWatchdogWorker.schedule(this)
         Log.d(TAG, "Service started (foregroundServiceType=microphone)")
         unpackAndStartVosk()
     }
@@ -124,8 +127,9 @@ class LyraWakeWordService : Service(), RecognitionListener {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> {
-                // Only explicit user stop disables the SharedPreferences toggle
+                // Only explicit user stop disables the SharedPreferences toggle and watchdog
                 setEnabledPref(this, false)
+                WakeWordWatchdogWorker.cancel(this)
                 stopSelf()
                 return START_NOT_STICKY
             }
@@ -364,6 +368,9 @@ class LyraWakeWordService : Service(), RecognitionListener {
             ).apply {
                 description = "Offline wake-word listener for Hey Lyra"
                 setShowBadge(false)
+                setSound(null, null)
+                enableVibration(false)
+                enableLights(false)
             }
             getSystemService(NotificationManager::class.java)?.createNotificationChannel(channel)
         }
@@ -389,11 +396,53 @@ class LyraWakeWordService : Service(), RecognitionListener {
             .setContentText("Offline wake word active — tap to open")
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .setOngoing(true)
+            .setSilent(true)
+            .setSound(null)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .setContentIntent(openAppIntent)
             .addAction(0, "Stop", stopIntent)
             .build()
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        if (isEnabledPref(applicationContext)) {
+            Log.d(TAG, "onTaskRemoved — scheduling wake-word restart & arming watchdog")
+            WakeWordWatchdogWorker.schedule(applicationContext)
+            val restartIntent = Intent(applicationContext, LyraWakeWordService::class.java).apply {
+                action = ACTION_RESUME
+                putExtra(EXTRA_RESUME_DELAY_MS, POST_OVERLAY_RESUME_DELAY_MS)
+            }
+            val restartPi = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                PendingIntent.getForegroundService(
+                    applicationContext,
+                    4103,
+                    restartIntent,
+                    PendingIntent.FLAG_ONE_SHOT or PendingIntent.FLAG_IMMUTABLE
+                )
+            } else {
+                PendingIntent.getService(
+                    applicationContext,
+                    4103,
+                    restartIntent,
+                    PendingIntent.FLAG_ONE_SHOT or PendingIntent.FLAG_IMMUTABLE
+                )
+            }
+            val alarm = getSystemService(ALARM_SERVICE) as? AlarmManager
+            val triggerAt = SystemClock.elapsedRealtime() + 1_500L
+            runCatching {
+                if (alarm != null) {
+                    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || alarm.canScheduleExactAlarms()) {
+                        alarm.setExactAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, restartPi)
+                    } else {
+                        alarm.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, restartPi)
+                    }
+                }
+            }.onFailure {
+                Log.w(TAG, "onTaskRemoved alarm restart failed: ${it.message}")
+            }
+        }
+        super.onTaskRemoved(rootIntent)
     }
 
     override fun onDestroy() {
@@ -438,7 +487,7 @@ class LyraWakeWordService : Service(), RecognitionListener {
         const val ACTION_RESUME = "com.lyra.assistant.wake.RESUME"
         const val EXTRA_WAKE_TRIGGER = "extra_wake_trigger"
         const val EXTRA_RESUME_DELAY_MS = "extra_resume_delay_ms"
-        const val POST_OVERLAY_RESUME_DELAY_MS = 600L
+        const val POST_OVERLAY_RESUME_DELAY_MS = 800L
 
         @Volatile
         var isRunning: Boolean = false
@@ -464,6 +513,7 @@ class LyraWakeWordService : Service(), RecognitionListener {
         fun start(context: Context) {
             if (!hasMicPermission(context)) return
             setEnabledPref(context, true)
+            WakeWordWatchdogWorker.schedule(context)
             ContextCompat.startForegroundService(
                 context,
                 Intent(context, LyraWakeWordService::class.java)
@@ -472,6 +522,7 @@ class LyraWakeWordService : Service(), RecognitionListener {
 
         fun stop(context: Context) {
             setEnabledPref(context, false)
+            WakeWordWatchdogWorker.cancel(context)
             context.stopService(Intent(context, LyraWakeWordService::class.java))
         }
 

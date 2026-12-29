@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<voice-interaction-service xmlns:android="http://schemas.android.com/apk/res/android"
+    android:sessionService="com.lyra.assistant.voice.LyraVoiceInteractionSessionService"
+    android:recognitionService="com.lyra.assistant.voice.LyraRecognitionService"
+    android:settingsActivity="com.lyra.assistant.MainActivity"
+    android:supportsAssist="true"
+    android:supportsLaunchVoiceAssistFromKeyguard="false" />

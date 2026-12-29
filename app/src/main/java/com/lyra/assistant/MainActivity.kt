@@ -68,6 +68,14 @@ class MainActivity : ComponentActivity() {
 
                     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
                         refreshKey += 1
+                        if (com.lyra.assistant.voice.LyraWakeWordService.isEnabledPref(context)) {
+                            com.lyra.assistant.voice.WakeWordWatchdogWorker.schedule(context)
+                            if (!com.lyra.assistant.voice.LyraWakeWordService.isRunning &&
+                                com.lyra.assistant.voice.LyraWakeWordService.hasMicPermission(context)
+                            ) {
+                                com.lyra.assistant.voice.LyraWakeWordService.start(context)
+                            }
+                        }
                         val spoken = intent.getStringExtra("extra_voice_text")?.trim()
                         if (!spoken.isNullOrBlank() && spoken != lastVoiceText) {
                             lastVoiceText = spoken
@@ -77,6 +85,20 @@ class MainActivity : ComponentActivity() {
                             intent.removeExtra(com.lyra.assistant.voice.LyraWakeWordService.EXTRA_WAKE_TRIGGER)
                             showSetup = false
                             vm.triggerWakeWordCommand()
+                        } else if (intent.action == Intent.ACTION_ASSIST) {
+                            intent.action = Intent.ACTION_MAIN
+                            showSetup = false
+                            if (android.provider.Settings.canDrawOverlays(context)) {
+                                com.lyra.assistant.voice.LyraWakeWordService.pause(context)
+                                androidx.core.content.ContextCompat.startForegroundService(
+                                    context,
+                                    Intent(context, com.lyra.assistant.overlay.LyraOverlayService::class.java).apply {
+                                        putExtra(com.lyra.assistant.overlay.LyraOverlayService.EXTRA_START_LIVE_MODE, true)
+                                    }
+                                )
+                            } else {
+                                vm.triggerWakeWordCommand()
+                            }
                         }
                     }
 
