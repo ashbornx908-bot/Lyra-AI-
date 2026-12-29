@@ -306,10 +306,14 @@ class LyraWakeWordService : Service(), RecognitionListener {
 
     private fun checkWakePhrase(heard: String) {
         if (heard.isEmpty() || heard == "[unk]") return
-        val normalized = heard.replace(Regex("""\s+"""), " ").trim()
-        val matched = WAKE_PHRASES.any { phrase ->
-            normalized == phrase || normalized.contains(phrase)
+        val normalized = heard
+            .replace("[unk]", " ")
+            .replace(Regex("""\s+"""), " ")
+            .trim()
+        if (normalized.isEmpty() || normalized == "hey" || normalized == "hi" || normalized == "hello" || normalized == "hlo") {
+            return
         }
+        val matched = HEY_LYRA_REGEX.containsMatchIn(normalized) || LYRA_WORD_REGEX.containsMatchIn(normalized)
         if (!matched) return
 
         val now = System.currentTimeMillis()
@@ -464,21 +468,10 @@ class LyraWakeWordService : Service(), RecognitionListener {
         private const val PREFS_NAME = "lyra_prefs"
         private const val PREF_WAKE_ENABLED = "wake_word_enabled"
         private const val SAMPLE_RATE = 16000.0f
-        private const val WAKE_GRAMMAR =
-            "[\"hey lyra\", \"hi lyra\", \"hey laira\", \"a lyra\", \"hey lara\", \"lyra\", \"laira\", \"lara\", \"hey lyara\", \"lyara\", \"[unk]\"]"
-        private val WAKE_PHRASES = listOf(
-            "hey lyra",
-            "hi lyra",
-            "hey laira",
-            "a lyra",
-            "hey lara",
-            "hey lyara",
-            "lyra",
-            "laira",
-            "lara",
-            "lyara"
-        )
-        private const val TRIGGER_COOLDOWN_MS = 2_500L
+        private const val WAKE_GRAMMAR = "[\"hey lyra\", \"lyra\", \"[unk]\"]"
+        private val HEY_LYRA_REGEX = Regex("""\bhey\s+lyra\b""")
+        private val LYRA_WORD_REGEX = Regex("""\blyra\b""")
+        private const val TRIGGER_COOLDOWN_MS = 1_500L
         private const val SAFETY_RESUME_DELAY_MS = 12_000L
         private const val SAFETY_POLL_MS = 3_000L
 
