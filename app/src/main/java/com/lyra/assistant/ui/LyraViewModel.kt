@@ -750,6 +750,7 @@ Reply ONLY as a JSON array with objects: [{"q":"short question","options":["A","
         LyraBrain(
             client = GeminiClient(key),
             tools = toolExecutor,
+            context = appContext,
             extraContextProvider = {
                 val fm = _focusMode.value
                 val p = _personality.value
