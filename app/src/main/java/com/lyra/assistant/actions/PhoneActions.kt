@@ -277,7 +277,7 @@ object PhoneActions {
         }
     }
 
-    private fun launchAppByName(context: Context, query: String): String? {
+    internal fun launchAppByName(context: Context, query: String): String? {
         val pm = context.packageManager
         val q = query.lowercase().trim()
         val mainIntent = Intent(Intent.ACTION_MAIN, null).apply {

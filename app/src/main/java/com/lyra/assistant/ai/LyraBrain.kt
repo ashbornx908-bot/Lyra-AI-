@@ -31,12 +31,58 @@ Report honestly if a tool returns an error or missing permission/setting. If an 
 
 private const val MAX_TOOL_STEPS = 4
 
+private const val ACTION_ROUTER_JSON_RULE = """
+STRUCTURED JSON ACTION ROUTER (CRITICAL — override plain text format for this text endpoint):
+Respond with EXACTLY ONE valid JSON object (no markdown fences, no text before or after):
+{
+  "emotion": "happy|caring|playful|blush|sleepy|thinking|serious|surprised",
+  "reply": "Short, natural, sweet Hinglish girlfriend-style response (NO bracket tags like [happy] inside reply).",
+  "action": "NONE|PLAY_MUSIC|PLAY_YOUTUBE|OPEN_APP|SCREEN_VISION|CLOSE_ORB|TERMUX_CMD",
+  "params": {
+    "query": "",
+    "appName": "",
+    "command": ""
+  }
+}
+
+ACTION RULES:
+- Use "NONE" for normal chatting, flirting, mood check-ins, coding/study answers, or advice.
+- Use "PLAY_MUSIC" with params.query = song name whenever the user wants a song played in the background (without opening Spotify/YouTube UI).
+- Use "PLAY_YOUTUBE" with params.query = video/song name ONLY when the user explicitly asks for YouTube or a video.
+- Use "OPEN_APP" with params.appName = installed app name (e.g., "WhatsApp", "Instagram", "Camera", "Chrome").
+- Use "SCREEN_VISION" with params.query = what to check/explain when the user asks what is on their screen or to inspect/read/solve something visible on screen.
+- Use "CLOSE_ORB" when the user dismisses you or says goodbye ("ab jao", "bye", "goodnight", "band ho jao", "tumhara kaam ho gaya").
+- Use "TERMUX_CMD" with params.command = shell command ONLY when the user explicitly asks to run a Termux/terminal command.
+Keep params minimal; omit unused keys or leave them empty. Always keep reply warm, short (1–3 sentences), and safe for TTS."""
+
+enum class LyraAction {
+    NONE,
+    PLAY_MUSIC,
+    PLAY_YOUTUBE,
+    OPEN_APP,
+    SCREEN_VISION,
+    CLOSE_ORB,
+    TERMUX_CMD;
+
+    companion object {
+        fun fromString(raw: String?): LyraAction {
+            val normalized = raw?.trim()?.uppercase()?.replace('-', '_')?.replace(' ', '_').orEmpty()
+            return entries.firstOrNull { it.name == normalized } ?: NONE
+        }
+    }
+}
+
 data class LyraBrainResult(
     val text: String,
-    val action: String? = null
+    val action: String? = null,
+    val emotion: LyraEmotion = LyraEmotion.NEUTRAL,
+    val params: Map<String, String> = emptyMap()
 ) {
+    val resolvedAction: LyraAction
+        get() = LyraAction.fromString(action)
+
     val shouldCloseOrb: Boolean
-        get() = action == LyraBrain.ACTION_CLOSE_ORB
+        get() = resolvedAction == LyraAction.CLOSE_ORB
 }
 
 class LyraBrain(
@@ -55,25 +101,23 @@ class LyraBrain(
     /** True while a Gemini request initiated by this brain instance is still in flight. */
     fun isBusy(): Boolean = isRequestInFlight.get()
 
-    /** Checks dismiss/farewell intents first, returning a [LyraBrainResult] with [ACTION_CLOSE_ORB] when matched. */
+    /**
+     * Autonomous Tool-Calling / Action Router entry point.
+     * Checks instant local dismiss phrases first, then calls Gemini requesting structured JSON
+     * (`emotion`, `reply`, `action`, `params`), falling back safely if plain text is returned.
+     */
     suspend fun replyWithAction(userText: String): LyraBrainResult {
         val normalized = userText.trim()
         if (normalized.isEmpty()) return LyraBrainResult("")
         detectDismissIntent(normalized)?.let { return it }
-        return LyraBrainResult(text = reply(normalized), action = null)
-    }
 
-    suspend fun reply(userText: String): String {
-        val normalized = userText.trim()
-        if (normalized.isEmpty()) return ""
-        detectDismissIntent(normalized)?.let { return it.text }
         val compareKey = normalized.lowercase().replace(Regex("""[^\p{L}\p{N}\s]"""), "").replace(Regex("""\s+"""), " ").trim()
         val now = System.currentTimeMillis()
         // Atomically drop overlapping calls so two coroutines can never append duplicate user turns.
-        if (!isRequestInFlight.compareAndSet(false, true)) return ""
+        if (!isRequestInFlight.compareAndSet(false, true)) return LyraBrainResult("")
         if (compareKey.isNotEmpty() && compareKey == lastSentUserKey && now - lastSentUserMs < 3_000L) {
             isRequestInFlight.set(false)
-            return ""
+            return LyraBrainResult("")
         }
         lastSentUserKey = compareKey
         lastSentUserMs = now
@@ -83,7 +127,10 @@ class LyraBrain(
         try {
             repeat(MAX_TOOL_STEPS) {
                 when (val result = client.generate(systemPrompt, window())) {
-                    is GeminiReply.Text -> { history.add(result.content); return result.text }
+                    is GeminiReply.Text -> {
+                        history.add(result.content)
+                        return parseStructuredReply(result.text)
+                    }
                     is GeminiReply.Call -> {
                         history.add(result.content)
                         onToolRunning(true)
@@ -94,7 +141,11 @@ class LyraBrain(
                     }
                 }
             }
-            return "Ye kaam abhi complete nahi ho paaya, phir se try karo."
+            return LyraBrainResult(
+                text = "Ye kaam abhi complete nahi ho paaya Boss, phir se try karo.",
+                action = LyraAction.NONE.name,
+                emotion = LyraEmotion.CARING
+            )
         } catch (e: Exception) {
             while (history.size > mark) history.removeAt(history.lastIndex)
             lastSentUserKey = ""
@@ -105,9 +156,24 @@ class LyraBrain(
         }
     }
 
+    /** Plain-string wrapper kept for backwards compatibility with ScreenAgent and legacy callers. */
+    suspend fun reply(userText: String): String {
+        val result = replyWithAction(userText)
+        if (result.text.isBlank()) return ""
+        return "[${result.emotion.tag}] ${result.text}"
+    }
+
     private fun buildSystemPrompt(): String {
         val extra = runCatching { extraContextProvider() }.getOrDefault("").trim()
-        return if (extra.isEmpty()) LYRA_SYSTEM_PROMPT else "$LYRA_SYSTEM_PROMPT\n\n$extra"
+        return buildString {
+            append(LYRA_SYSTEM_PROMPT)
+            append("\n\n")
+            append(ACTION_ROUTER_JSON_RULE)
+            if (extra.isNotEmpty()) {
+                append("\n\n")
+                append(extra)
+            }
+        }
     }
 
     private fun window(): List<JSONObject> {
@@ -131,6 +197,88 @@ class LyraBrain(
 
     companion object {
         const val ACTION_CLOSE_ORB = "CLOSE_ORB"
+
+        private val JSON_FENCE_REGEX = Regex("""^\s*```(?:json)?\s*([\s\S]*?)\s*```\s*$""", RegexOption.IGNORE_CASE)
+
+        /**
+         * Safely parses Gemini's structured JSON response `{emotion, reply, action, params}`.
+         * Falls back gracefully to plain-text [EmotionParser.parse] if the model returns prose/code.
+         */
+        fun parseStructuredReply(raw: String): LyraBrainResult {
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty()) return LyraBrainResult("")
+
+            val unwrapped = JSON_FENCE_REGEX.find(trimmed)?.groupValues?.get(1)?.trim() ?: trimmed
+            val jsonCandidate = if (unwrapped.startsWith("{") && unwrapped.endsWith("}")) {
+                unwrapped
+            } else {
+                val start = unwrapped.indexOf('{')
+                val end = unwrapped.lastIndexOf('}')
+                if (start >= 0 && end > start) unwrapped.substring(start, end + 1) else null
+            }
+
+            if (jsonCandidate != null) {
+                val obj = runCatching { JSONObject(jsonCandidate) }.getOrNull()
+                if (obj != null && (obj.has("reply") || obj.has("action"))) {
+                    val emotionRaw = obj.optString("emotion", "")
+                    val rawReply = obj.optString("reply", "").trim()
+                    val parsedEmotion = if (emotionRaw.isNotBlank()) {
+                        LyraEmotion.fromTag(emotionRaw)
+                    } else {
+                        EmotionParser.parse(rawReply).emotion
+                    }
+                    val cleanReply = if (rawReply.contains("```")) {
+                        EmotionParser.stripEmotionTagsPreservingCode(rawReply)
+                    } else {
+                        EmotionParser.stripAllTags(rawReply)
+                    }
+                    val action = LyraAction.fromString(obj.optString("action", "NONE"))
+                    val paramsMap = mutableMapOf<String, String>()
+                    obj.optJSONObject("params")?.let { pObj ->
+                        val keys = pObj.keys()
+                        while (keys.hasNext()) {
+                            val k = keys.next()
+                            if (!pObj.isNull(k)) {
+                                val v = pObj.opt(k)?.toString()?.trim().orEmpty()
+                                if (v.isNotEmpty()) paramsMap[k] = v
+                            }
+                        }
+                    }
+                    return LyraBrainResult(
+                        text = cleanReply.ifBlank { defaultReplyForAction(action, paramsMap) },
+                        action = action.name,
+                        emotion = parsedEmotion,
+                        params = paramsMap
+                    )
+                }
+            }
+
+            val parsed = EmotionParser.parse(trimmed)
+            return LyraBrainResult(
+                text = parsed.cleanText,
+                action = LyraAction.NONE.name,
+                emotion = parsed.emotion
+            )
+        }
+
+        private fun defaultReplyForAction(action: LyraAction, params: Map<String, String>): String = when (action) {
+            LyraAction.PLAY_MUSIC -> {
+                val q = params["query"].orEmpty()
+                if (q.isNotEmpty()) "Background mein '$q' chala rahi hoon Boss!" else "Gaana chala rahi hoon Boss!"
+            }
+            LyraAction.PLAY_YOUTUBE -> {
+                val q = params["query"].orEmpty()
+                if (q.isNotEmpty()) "YouTube par '$q' chala rahi hoon!" else "YouTube khol rahi hoon Boss!"
+            }
+            LyraAction.OPEN_APP -> {
+                val app = params["appName"].orEmpty()
+                if (app.isNotEmpty()) "$app khol rahi hoon Boss!" else "App khol rahi hoon Boss!"
+            }
+            LyraAction.SCREEN_VISION -> "Ek second Boss, screen dekh rahi hoon!"
+            LyraAction.CLOSE_ORB -> "Theek hai Boss, main ja rahi hoon... 'Hey Lyra' bolte hi aa jaungi!"
+            LyraAction.TERMUX_CMD -> "Termux command chala rahi hoon Boss!"
+            LyraAction.NONE -> ""
+        }
 
         private val DISMISS_SKIP_WORDS = listOf(
             "play", "song", "gaana", "music", "video", "youtube", "spotify",
@@ -190,12 +338,17 @@ class LyraBrain(
                 DISMISS_WORD_REGEXES.any { it.containsMatchIn(cleaned) }
             if (!matched) return null
 
-            val farewell = if (NIGHT_REGEX.containsMatchIn(cleaned)) {
-                "[sleepy] Goodnight Boss, achhe se so jao... jab bhi zaroorat ho bas 'Hey Lyra' bol dena, main turant aa jaungi! 💕"
+            val isNight = NIGHT_REGEX.containsMatchIn(cleaned)
+            val farewell = if (isNight) {
+                "Goodnight Boss, achhe se so jao... jab bhi zaroorat ho bas 'Hey Lyra' bol dena, main turant aa jaungi! 💕"
             } else {
-                "[caring] Theek hai Boss, main ja rahi hoon... par jab bhi zaroorat ho bas 'Hey Lyra' bol dena, main turant aa jaungi! 💕"
+                "Theek hai Boss, main ja rahi hoon... par jab bhi zaroorat ho bas 'Hey Lyra' bol dena, main turant aa jaungi! 💕"
             }
-            return LyraBrainResult(text = farewell, action = ACTION_CLOSE_ORB)
+            return LyraBrainResult(
+                text = farewell,
+                action = ACTION_CLOSE_ORB,
+                emotion = if (isNight) LyraEmotion.SLEEPY else LyraEmotion.CARING
+            )
         }
     }
 }

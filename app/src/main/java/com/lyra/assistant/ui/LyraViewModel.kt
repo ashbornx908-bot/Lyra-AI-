@@ -955,25 +955,46 @@ Reply ONLY as a JSON array with objects: [{"q":"short question","options":["A","
                 val lowerText = text.lowercase()
                 val isMultiStepTask = (lowerText.contains(" and ") || lowerText.contains(" aur ") || lowerText.contains(" phir ")) &&
                     (lowerText.contains("open ") || lowerText.contains("play ") || lowerText.contains("send ") || lowerText.contains("search ") || lowerText.contains("tap ") || lowerText.contains("click ") || lowerText.contains("scroll "))
-                val rawReply = if (isMultiStepTask) {
-                    ScreenAgent.runGoal(appContext, text) { prompt -> currentBrain.reply(prompt) }
-                } else {
-                    currentBrain.reply(text)
-                }
-                if (rawReply.isBlank()) {
-                    if (!currentBrain.isBusy() && _state.value == LyraState.THINKING) {
-                        setState(LyraState.IDLE)
+                if (isMultiStepTask) {
+                    val rawReply = ScreenAgent.runGoal(appContext, text) { prompt -> currentBrain.reply(prompt) }
+                    if (rawReply.isBlank()) {
+                        if (!currentBrain.isBusy() && _state.value == LyraState.THINKING) {
+                            setState(LyraState.IDLE)
+                        }
+                        return@launch
                     }
-                    return@launch
-                }
-                val parsed = EmotionParser.parse(rawReply)
-                setEmotion(parsed.emotion)
-                _lastReply.value = parsed.cleanText
-                _lastImage.value = LastImageStore.get(appContext)
-                if (LyraOverlayBus.stealthMode.value) {
-                    setState(LyraState.IDLE)
+                    val parsed = EmotionParser.parse(rawReply)
+                    setEmotion(parsed.emotion)
+                    _lastReply.value = parsed.cleanText
+                    _lastImage.value = LastImageStore.get(appContext)
+                    if (LyraOverlayBus.stealthMode.value) setState(LyraState.IDLE)
+                    else voice.speak(parsed.cleanText, parsed.emotion)
                 } else {
-                    voice.speak(parsed.cleanText, parsed.emotion)
+                    val brainResult = currentBrain.replyWithAction(text)
+                    if (brainResult.text.isBlank() && brainResult.resolvedAction == com.lyra.assistant.ai.LyraAction.NONE) {
+                        if (!currentBrain.isBusy() && _state.value == LyraState.THINKING) {
+                            setState(LyraState.IDLE)
+                        }
+                        return@launch
+                    }
+                    val outcome = com.lyra.assistant.actions.LyraActionRouter.execute(
+                        context = appContext,
+                        result = brainResult,
+                        apiKey = keyStore.getKey()
+                    )
+                    val finalText = outcome.overrideReply ?: brainResult.text
+                    val finalEmotion = outcome.overrideEmotion ?: brainResult.emotion
+                    setEmotion(finalEmotion)
+                    _lastReply.value = finalText
+                    _lastImage.value = LastImageStore.get(appContext)
+                    if (outcome.closeOrb && com.lyra.assistant.overlay.LyraOverlayService.isServiceRunning) {
+                        com.lyra.assistant.overlay.LyraOverlayService.stop(appContext)
+                    }
+                    if (LyraOverlayBus.stealthMode.value) {
+                        setState(LyraState.IDLE)
+                    } else {
+                        voice.speak(finalText, finalEmotion)
+                    }
                 }
             } catch (e: Exception) {
                 Log.e("LyraViewModel", "Gemini reply failed", e)

@@ -133,17 +133,18 @@ class LyraOverlayService : Service() {
 
     private fun handleDismissFarewell(result: com.lyra.assistant.ai.LyraBrainResult) {
         val parsed = EmotionParser.parse(result.text)
+        val effEmotion = if (result.emotion != LyraEmotion.NEUTRAL) result.emotion else parsed.emotion
         pendingDismissClose = true
         setLiveMode(false)
         mainHandler.removeCallbacks(restartListenRunnable)
         pauseListening(destroyRecognizer = false)
-        LyraOverlayBus.emotion.value = parsed.emotion
+        LyraOverlayBus.emotion.value = effEmotion
         LyraOverlayBus.caption.value = parsed.cleanText.take(120)
         Toast.makeText(this@LyraOverlayService, parsed.cleanText, Toast.LENGTH_SHORT).show()
         // Safety fallback in case TTS never calls onDone
         mainHandler.removeCallbacks(dismissCloseRunnable)
         mainHandler.postDelayed(dismissCloseRunnable, 10_000L)
-        speakFromOverlay(result.text, parsed.emotion)
+        speakFromOverlay(parsed.cleanText, effEmotion)
     }
 
     private val ttsWatchdogRunnable = Runnable {
@@ -1366,22 +1367,29 @@ class LyraOverlayService : Service() {
             try {
                 pendingTranscript = ""
                 val brainResult = brain.replyWithAction(spoken)
-                if (brainResult.shouldCloseOrb) {
-                    handleDismissFarewell(brainResult)
-                    return@launch
-                }
-                val rawReply = brainResult.text
-                if (rawReply.isBlank()) {
+                if (brainResult.text.isBlank() && brainResult.resolvedAction == com.lyra.assistant.ai.LyraAction.NONE) {
                     if (!brain.isBusy() && LyraOverlayBus.state.value == LyraState.THINKING) {
                         LyraOverlayBus.state.value = LyraState.IDLE
                         if (isLiveModeActive && !LyraOverlayBus.muted.value) scheduleListeningRestart(400L)
                     }
                     return@launch
                 }
-                val parsed = EmotionParser.parse(rawReply)
-                LyraOverlayBus.emotion.value = parsed.emotion
+                val outcome = com.lyra.assistant.actions.LyraActionRouter.execute(
+                    context = applicationContext,
+                    result = brainResult,
+                    apiKey = keyStore?.getKey()
+                )
+                val finalText = outcome.overrideReply ?: brainResult.text
+                val finalEmotion = outcome.overrideEmotion ?: brainResult.emotion
+                if (outcome.closeOrb) {
+                    handleDismissFarewell(brainResult.copy(text = finalText, emotion = finalEmotion))
+                    return@launch
+                }
+                val parsed = EmotionParser.parse(finalText)
+                val effEmotion = if (finalEmotion != LyraEmotion.NEUTRAL) finalEmotion else parsed.emotion
+                LyraOverlayBus.emotion.value = effEmotion
                 Toast.makeText(this@LyraOverlayService, parsed.cleanText.take(120), Toast.LENGTH_SHORT).show()
-                speakFromOverlay(parsed.cleanText, parsed.emotion)
+                speakFromOverlay(parsed.cleanText, effEmotion)
             } catch (e: Exception) {
                 android.util.Log.e("LyraOverlayService", "Gemini reply failed", e)
                 val msg = LyraDeviceController.formatApiError(applicationContext, e)
