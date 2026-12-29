@@ -1,7 +1,5 @@
 package com.lyra.assistant.ai
 
-import android.content.Context
-import android.util.Log
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -90,11 +88,9 @@ data class LyraBrainResult(
 class LyraBrain(
     private val client: GeminiClient,
     private val tools: ToolExecutor,
-    context: Context? = null,
     private val extraContextProvider: () -> String = { "" },
     private val onToolRunning: (Boolean) -> Unit
 ) {
-    private val baseSkillPrompt: String = loadSkillPrompt(context)
     private val history = mutableListOf<JSONObject>()
     private val isRequestInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
     @Volatile
@@ -170,7 +166,9 @@ class LyraBrain(
     private fun buildSystemPrompt(): String {
         val extra = runCatching { extraContextProvider() }.getOrDefault("").trim()
         return buildString {
-            append(baseSkillPrompt)
+            append(LYRA_SYSTEM_PROMPT)
+            append("\n\n")
+            append(ACTION_ROUTER_JSON_RULE)
             if (extra.isNotEmpty()) {
                 append("\n\n")
                 append(extra)
@@ -198,44 +196,7 @@ class LyraBrain(
         )
 
     companion object {
-        private const val TAG = "LyraBrain"
-        private const val SKILL_ASSET_PATH = "lyra_skill.md"
         const val ACTION_CLOSE_ORB = "CLOSE_ORB"
-
-        private val FALLBACK_SKILL_PROMPT: String = "$LYRA_SYSTEM_PROMPT\n\n$ACTION_ROUTER_JSON_RULE"
-
-        @Volatile
-        private var cachedSkillPrompt: String? = null
-
-        /**
-         * Loads `assets/lyra_skill.md` once (using `applicationContext` to prevent leaks) and
-         * caches it in memory. Falls back safely to [FALLBACK_SKILL_PROMPT] if missing/blank.
-         */
-        fun loadSkillPrompt(context: Context?): String {
-            cachedSkillPrompt?.takeIf { it.isNotBlank() }?.let { return it }
-            if (context == null) {
-                Log.w(TAG, "No Context supplied for $SKILL_ASSET_PATH — using fallback system prompt")
-                return FALLBACK_SKILL_PROMPT
-            }
-            val loaded = runCatching {
-                context.applicationContext.assets
-                    .open(SKILL_ASSET_PATH)
-                    .bufferedReader(Charsets.UTF_8)
-                    .use { it.readText() }
-                    .trim()
-            }.onFailure { err ->
-                Log.w(TAG, "Failed to load assets/$SKILL_ASSET_PATH — using fallback prompt", err)
-            }.getOrNull()
-
-            return if (!loaded.isNullOrBlank()) {
-                cachedSkillPrompt = loaded
-                Log.d(TAG, "Loaded assets/$SKILL_ASSET_PATH (${loaded.length} chars)")
-                loaded
-            } else {
-                Log.w(TAG, "assets/$SKILL_ASSET_PATH was empty — using fallback system prompt")
-                FALLBACK_SKILL_PROMPT
-            }
-        }
 
         private val JSON_FENCE_REGEX = Regex("""^\s*```(?:json)?\s*([\s\S]*?)\s*```\s*$""", RegexOption.IGNORE_CASE)
 

@@ -1117,7 +1117,6 @@ class LyraOverlayService : Service() {
             overlayBrain = LyraBrain(
                 client = GeminiClient(key),
                 tools = tools,
-                context = applicationContext,
                 extraContextProvider = {
                     val focusMode = LyraOverlayBus.focusMode.value
                     val personality = LyraOverlayBus.personality.value
