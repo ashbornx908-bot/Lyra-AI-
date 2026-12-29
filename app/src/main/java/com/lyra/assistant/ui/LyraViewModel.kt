@@ -269,6 +269,7 @@ class LyraViewModel(application: Application) : AndroidViewModel(application) {
         val trimmed = key.trim()
         if (trimmed.isEmpty()) return
         keyStore.saveElevenLabsKey(trimmed)
+        LyraVoiceManager.getSharedSynthesizer(appContext).clearAuthFailureCache()
     }
 
     fun getElevenLabsKey(): String = keyStore.getElevenLabsKey() ?: ""

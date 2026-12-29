@@ -633,6 +633,7 @@ fun LyraDashboardScreen(
                     .edit()
                     .putString("elevenlabs_api_key", eleven.trim())
                     .commit()
+                com.lyra.assistant.ai.LyraVoiceManager.getSharedSynthesizer(ctx).clearAuthFailureCache()
                 showSettings = false
             },
             onClearElevenLabsKey = {
@@ -640,6 +641,7 @@ fun LyraDashboardScreen(
                     .edit()
                     .remove("elevenlabs_api_key")
                     .commit()
+                com.lyra.assistant.ai.LyraVoiceManager.getSharedSynthesizer(ctx).clearAuthFailureCache()
                 Toast.makeText(ctx, "Switched to free phone female voice", Toast.LENGTH_SHORT).show()
                 showSettings = false
             },

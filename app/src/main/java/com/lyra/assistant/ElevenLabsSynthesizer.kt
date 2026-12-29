@@ -24,10 +24,15 @@ import java.util.concurrent.atomic.AtomicInteger
 class ElevenLabsSynthesizer(private val context: Context) : SpeechSynthesizer {
 
     companion object {
-        private const val TAG = "ElevenLabsSynthesizer"
+        private const val TAG = "LyraTTS"
         const val DEFAULT_VOICE_ID = LyraVoiceManager.ELEVENLABS_VOICE_ID // Anika
         private const val MODEL_ID = "eleven_multilingual_v2"
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+
+        private fun maskKey(key: String): String =
+            if (key.isEmpty()) "empty"
+            else if (key.length <= 4) "len=${key.length} tail=***"
+            else "len=${key.length} tail=***${key.takeLast(4)}"
     }
 
     private val httpClient = OkHttpClient.Builder()
@@ -43,6 +48,11 @@ class ElevenLabsSynthesizer(private val context: Context) : SpeechSynthesizer {
     @Volatile
     private var failedAuthKey: String? = null
 
+    /** Clears cached 401/403/1008 auth failure so updated or fixed keys retry immediately. */
+    fun clearAuthFailureCache() {
+        failedAuthKey = null
+    }
+
     override fun speak(text: String, onDone: () -> Unit) {
         speak(text, onStart = {}, onDone = onDone, onError = onDone)
     }
@@ -57,11 +67,16 @@ class ElevenLabsSynthesizer(private val context: Context) : SpeechSynthesizer {
         onDone: () -> Unit,
         onError: () -> Unit
     ) {
-        val apiKey = com.lyra.assistant.ai.ApiKeyStore(context).getElevenLabsKey().orEmpty()
-        val voiceId = LyraVoiceManager.resolveVoiceId(context)
+        val apiKey = com.lyra.assistant.ai.ApiKeyStore(context).getElevenLabsKey().orEmpty().trim()
+        val voiceId = LyraVoiceManager.resolveVoiceId(context).trim()
 
-        if (apiKey.isBlank() || apiKey == failedAuthKey) {
-            Log.d(TAG, "ElevenLabs key blank or previously invalid — falling back to female Android TTS")
+        if (apiKey.isBlank()) {
+            Log.w(TAG, "ElevenLabs API key missing/empty voice_id=$voiceId model_id=$MODEL_ID — falling back to Android TTS")
+            onError()
+            return
+        }
+        if (apiKey == failedAuthKey) {
+            Log.w(TAG, "ElevenLabs key previously failed auth (${maskKey(apiKey)}) voice_id=$voiceId model_id=$MODEL_ID — falling back to Android TTS")
             onError()
             return
         }
@@ -101,7 +116,10 @@ class ElevenLabsSynthesizer(private val context: Context) : SpeechSynthesizer {
                     if (response.isSuccessful) {
                         val bytes = response.body?.bytes()
                         if (bytes == null || bytes.size < 100) {
-                            Log.e(TAG, "ElevenLabs returned empty/tiny audio (${bytes?.size ?: 0} bytes) voiceId=$voiceId")
+                            Log.e(
+                                TAG,
+                                "ElevenLabs returned empty/tiny audio (${bytes?.size ?: 0} bytes) http=$code voice_id=$voiceId model_id=$MODEL_ID"
+                            )
                             withContext(Dispatchers.Main) {
                                 if (myGen == generation.get()) onError()
                             }
@@ -110,7 +128,7 @@ class ElevenLabsSynthesizer(private val context: Context) : SpeechSynthesizer {
 
                         val tempFile = File(context.cacheDir, "lyra_reply.mp3")
                         tempFile.writeBytes(bytes)
-                        Log.d(TAG, "ElevenLabs OK HTTP $code bytes=${bytes.size} voiceId=$voiceId")
+                        Log.d(TAG, "ElevenLabs OK http=$code bytes=${bytes.size} voice_id=$voiceId model_id=$MODEL_ID")
 
                         withContext(Dispatchers.Main) {
                             if (myGen != generation.get()) return@withContext
@@ -134,14 +152,14 @@ class ElevenLabsSynthesizer(private val context: Context) : SpeechSynthesizer {
                                     if (myGen == generation.get()) onDone()
                                 }
                                 player.setOnErrorListener { _, what, extra ->
-                                    Log.e(TAG, "MediaPlayer error what=$what extra=$extra")
+                                    Log.e(TAG, "MediaPlayer error what=$what extra=$extra voice_id=$voiceId model_id=$MODEL_ID")
                                     releasePlayer()
                                     if (myGen == generation.get()) onError()
                                     true
                                 }
                                 player.prepareAsync()
                             } catch (e: Exception) {
-                                Log.e(TAG, "MediaPlayer setup failed", e)
+                                Log.e(TAG, "MediaPlayer setup failed voice_id=$voiceId model_id=$MODEL_ID", e)
                                 releasePlayer()
                                 if (myGen == generation.get()) onError()
                             }
@@ -150,29 +168,35 @@ class ElevenLabsSynthesizer(private val context: Context) : SpeechSynthesizer {
                         val errorBody = runCatching { response.body?.string().orEmpty() }.getOrDefault("")
                         Log.e(
                             TAG,
-                            "ElevenLabs TTS FAILED HTTP $code voiceId=$voiceId model=$MODEL_ID body=${errorBody.take(1000)}"
+                            "ElevenLabs TTS FAILED http=$code voice_id=$voiceId model_id=$MODEL_ID keyHint=${maskKey(apiKey)} body=${errorBody.take(1000)}"
                         )
-                        if (code == 401 || code == 403) {
+                        if (code == 401 || code == 403 || code == 1008) {
                             failedAuthKey = apiKey
                         }
                         withContext(Dispatchers.Main) {
                             if (myGen != generation.get()) return@withContext
                             val msg = when (code) {
-                                401, 403 -> "ElevenLabs key invalid ($code) — using phone voice"
+                                401, 403, 1008 -> "ElevenLabs key invalid ($code) — using phone voice"
                                 402 -> "ElevenLabs quota/billing ($code) — using phone voice"
                                 429 -> "ElevenLabs rate limit ($code) — using phone voice"
                                 else -> "ElevenLabs error ($code) — using phone voice"
                             }
-                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                            runCatching { Toast.makeText(context, msg, Toast.LENGTH_SHORT).show() }
                             onError()
                         }
                     }
                 }
             } catch (e: Exception) {
-                Log.e(TAG, "ElevenLabs TTS request exception voiceId=$voiceId", e)
+                Log.e(
+                    TAG,
+                    "ElevenLabs TTS request exception voice_id=$voiceId model_id=$MODEL_ID keyHint=${maskKey(apiKey)}",
+                    e
+                )
                 withContext(Dispatchers.Main) {
                     if (myGen == generation.get()) {
-                        Toast.makeText(context, "ElevenLabs unavailable — using phone voice", Toast.LENGTH_SHORT).show()
+                        runCatching {
+                            Toast.makeText(context, "ElevenLabs unavailable — using phone voice", Toast.LENGTH_SHORT).show()
+                        }
                         onError()
                     }
                 }

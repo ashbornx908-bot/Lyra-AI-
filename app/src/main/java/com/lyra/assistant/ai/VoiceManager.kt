@@ -13,6 +13,7 @@ import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.speech.tts.Voice
+import android.util.Log
 import java.util.Locale
 
 interface SpeechSynthesizer {
@@ -59,6 +60,19 @@ class VoiceManager(
     @Volatile
     private var lastSpeakingDoneMs: Long = 0L
     private var pendingSpeakRunnable: Runnable? = null
+    @Volatile
+    private var ttsInitFailed = false
+    private data class PendingTtsFallback(val text: String, val emotion: LyraEmotion, val seq: Int)
+    @Volatile
+    private var pendingTtsFallback: PendingTtsFallback? = null
+    private val ttsInitTimeoutRunnable: Runnable = Runnable {
+        val pending = pendingTtsFallback ?: return@Runnable
+        pendingTtsFallback = null
+        if (pending.seq == speakSeq.get()) {
+            Log.e(TTS_LOG_TAG, "Android TTS fallback timed out waiting for engine init — ending turn cleanly")
+            finishSpeakingAndMaybeRestart()
+        }
+    }
 
     private fun runOnMain(block: () -> Unit) {
         if (Looper.myLooper() == Looper.getMainLooper()) block()
@@ -208,10 +222,27 @@ class VoiceManager(
                         }
                         override fun onError(utteranceId: String?, errorCode: Int) {
                             if (activeBaseId.isNotEmpty() && utteranceId?.startsWith(activeBaseId) == false) return
+                            Log.e(TTS_LOG_TAG, "Android TTS utterance error code=$errorCode id=$utteranceId")
                             finishSpeakingAndMaybeRestart()
                         }
                     })
                     ttsReady = true
+                    ttsInitFailed = false
+                    val pending = pendingTtsFallback
+                    pendingTtsFallback = null
+                    mainHandler.removeCallbacks(ttsInitTimeoutRunnable)
+                    if (pending != null && pending.seq == speakSeq.get()) {
+                        mainHandler.post { speakWithAndroidTts(pending.text, pending.emotion, pending.seq) }
+                    }
+                } else {
+                    ttsInitFailed = true
+                    Log.e(TTS_LOG_TAG, "Android TextToSpeech init FAILED status=$status")
+                    val pending = pendingTtsFallback
+                    pendingTtsFallback = null
+                    mainHandler.removeCallbacks(ttsInitTimeoutRunnable)
+                    if (pending != null && pending.seq == speakSeq.get()) {
+                        finishSpeakingAndMaybeRestart()
+                    }
                 }
             }
         }
@@ -278,6 +309,8 @@ class VoiceManager(
         speakSeq.incrementAndGet()
         activeBaseId = ""
         isSpeaking = false
+        pendingTtsFallback = null
+        mainHandler.removeCallbacks(ttsInitTimeoutRunnable)
         pendingSpeakRunnable?.let { mainHandler.removeCallbacks(it) }
         pendingSpeakRunnable = null
         mainHandler.removeCallbacks(restartRunnable)
@@ -295,6 +328,8 @@ class VoiceManager(
         lastCallbackText = ""
         lastCallbackMs = 0L
         lastSpeakingDoneMs = 0L
+        pendingTtsFallback = null
+        mainHandler.removeCallbacks(ttsInitTimeoutRunnable)
         pendingSpeakRunnable?.let { mainHandler.removeCallbacks(it) }
         pendingSpeakRunnable = null
         mainHandler.removeCallbacks(restartRunnable)
@@ -316,6 +351,7 @@ class VoiceManager(
         lastCallbackText = ""
         lastCallbackMs = 0L
         lastSpeakingDoneMs = 0L
+        pendingTtsFallback = null
         pendingSpeakRunnable?.let { mainHandler.removeCallbacks(it) }
         pendingSpeakRunnable = null
         pauseListening()
@@ -336,6 +372,8 @@ class VoiceManager(
         // Cleanly stop any previous TTS / ElevenLabs buffer before starting the next response
         val mySeq = speakSeq.incrementAndGet()
         activeBaseId = ""
+        pendingTtsFallback = null
+        mainHandler.removeCallbacks(ttsInitTimeoutRunnable)
         pendingSpeakRunnable?.let { mainHandler.removeCallbacks(it) }
         pendingSpeakRunnable = null
         runCatching { externalSynthesizer?.stop() }
@@ -364,6 +402,7 @@ class VoiceManager(
                     },
                     onError = {
                         if (mySeq != speakSeq.get()) return@speak
+                        Log.w(TTS_LOG_TAG, "Falling back to Android TextToSpeech (len=${clean.length}, emotion=$effectiveEmotion)")
                         speakWithAndroidTts(clean, effectiveEmotion, mySeq)
                     }
                 )
@@ -383,8 +422,16 @@ class VoiceManager(
     private fun speakWithAndroidTts(clean: String, emotion: LyraEmotion, seq: Int) {
         if (seq != speakSeq.get()) return
         val engine = tts
-        if (!ttsReady || engine == null) {
+        if (engine == null || ttsInitFailed) {
+            Log.e(TTS_LOG_TAG, "Android TTS fallback unavailable (engineNull=${engine == null}, initFailed=$ttsInitFailed)")
             finishSpeakingAndMaybeRestart()
+            return
+        }
+        if (!ttsReady) {
+            Log.w(TTS_LOG_TAG, "Android TTS still initializing — queuing fallback reply (seq=$seq)")
+            pendingTtsFallback = PendingTtsFallback(clean, emotion, seq)
+            mainHandler.removeCallbacks(ttsInitTimeoutRunnable)
+            mainHandler.postDelayed(ttsInitTimeoutRunnable, TTS_INIT_TIMEOUT_MS)
             return
         }
         val mood = runCatching { moodProvider() }.getOrDefault(MoodState.BADHIYA)
@@ -402,10 +449,20 @@ class VoiceManager(
         val baseId = "lyra-$seq-${System.nanoTime()}"
         activeBaseId = baseId
         val params = LyraVoiceManager.ttsParams()
+        var queuedFinal = false
         chunks.forEachIndexed { idx, chunk ->
             val mode = if (idx == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
-            val id = if (idx == chunks.lastIndex) "$baseId-final" else "$baseId-$idx"
-            engine.speak(chunk, mode, params, id)
+            val isFinal = idx == chunks.lastIndex
+            val id = if (isFinal) "$baseId-final" else "$baseId-$idx"
+            val result = runCatching { engine.speak(chunk, mode, params, id) }.getOrDefault(TextToSpeech.ERROR)
+            if (result == TextToSpeech.ERROR) {
+                Log.e(TTS_LOG_TAG, "Android TTS speak() returned ERROR chunk=$idx/${chunks.size} id=$id")
+            } else if (isFinal) {
+                queuedFinal = true
+            }
+        }
+        if (!queuedFinal) {
+            finishSpeakingAndMaybeRestart()
         }
     }
 
@@ -415,6 +472,7 @@ class VoiceManager(
         isContinuousMode = false
         isSpeaking = false
         isListening = false
+        pendingTtsFallback = null
         pendingSpeakRunnable?.let { mainHandler.removeCallbacks(it) }
         pendingSpeakRunnable = null
         mainHandler.removeCallbacksAndMessages(null)
@@ -449,6 +507,8 @@ class VoiceManager(
     }
 
     companion object {
+        private const val TTS_LOG_TAG = "LyraTTS"
+        private const val TTS_INIT_TIMEOUT_MS = 2_500L
         const val POST_PLAYBACK_COOLDOWN_MS = 600L
     }
 }

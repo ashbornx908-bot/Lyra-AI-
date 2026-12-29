@@ -111,13 +111,20 @@ class GeminiLiveClient(
 
     private fun connectWithCurrentModel(key: String) {
         if (closedByUser.get()) return
+        val trimmedKey = key.trim()
+        if (trimmedKey.isEmpty()) {
+            Log.e(TTS_LOG_TAG, "Live WS aborted: empty API key")
+            onFallbackNeeded("Gemini API key missing")
+            return
+        }
         setupDone.set(false)
         setupTimeoutJob?.cancel()
         touchActivity()
         val model = models[modelIndex]
-        val url = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=$key"
+        val keyHint = if (trimmedKey.length <= 4) "len=${trimmedKey.length} tail=***" else "len=${trimmedKey.length} tail=***${trimmedKey.takeLast(4)}"
+        val url = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=$trimmedKey"
         val request = Request.Builder().url(url).build()
-        Log.d(TAG, "Connecting Gemini Live model=$model")
+        Log.d(TAG, "Connecting Gemini Live model=$model keyHint=$keyHint")
 
         val ws = httpClient.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(ws: WebSocket, response: Response) {
@@ -135,16 +142,33 @@ class GeminiLiveClient(
             }
 
             override fun onClosing(ws: WebSocket, code: Int, reason: String) {
+                if (code != 1000) {
+                    Log.e(TTS_LOG_TAG, "Live WS closing ws_code=$code model_id=$model keyHint=$keyHint reason=$reason")
+                }
                 ws.close(1000, null)
             }
 
             override fun onClosed(ws: WebSocket, code: Int, reason: String) {
-                handleDisconnect(key, "closed($code)")
+                if (code != 1000) {
+                    Log.e(TTS_LOG_TAG, "Live WS closed ws_code=$code model_id=$model keyHint=$keyHint reason=$reason")
+                }
+                val detail = if (reason.isNotBlank()) "closed($code: ${reason.take(120)})" else "closed($code)"
+                handleDisconnect(trimmedKey, detail)
             }
 
             override fun onFailure(ws: WebSocket, t: Throwable, response: Response?) {
-                Log.w(TAG, "Live WS failure: ${t.javaClass.simpleName} ${response?.code ?: ""}")
-                handleDisconnect(key, t.message ?: "connection failed")
+                val httpCode = response?.code
+                val respBody = runCatching { response?.peekBody(1024)?.string().orEmpty() }.getOrDefault("")
+                Log.e(
+                    TTS_LOG_TAG,
+                    "Live WS FAILED http=$httpCode model_id=$model keyHint=$keyHint error=${t.javaClass.simpleName}: ${t.message} body=${respBody.take(500)}"
+                )
+                val detail = when (httpCode) {
+                    401, 403 -> "HTTP $httpCode unauthorized"
+                    429 -> "HTTP 429 rate limited"
+                    else -> t.message ?: "connection failed"
+                }
+                handleDisconnect(trimmedKey, detail)
             }
         })
         webSocket = ws
@@ -654,6 +678,7 @@ class GeminiLiveClient(
 
     companion object {
         private const val TAG = "GeminiLiveClient"
+        private const val TTS_LOG_TAG = "LyraTTS"
         private const val IDLE_TIMEOUT_MS = 90_000L // under 120 s for battery savings
         private const val SETUP_TIMEOUT_MS = 10_000L
         private const val POST_PLAYBACK_COOLDOWN_MS = 600L
