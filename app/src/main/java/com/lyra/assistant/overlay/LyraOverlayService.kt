@@ -106,7 +106,51 @@ class LyraOverlayService : Service() {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val sessionChannel = Channel<SessionOutcome>(Channel.BUFFERED)
 
+    @Volatile
+    private var pendingDismissClose = false
+
+    private val dismissCloseRunnable = Runnable {
+        closeOrbAfterDismiss()
+    }
+
+    private fun closeOrbAfterDismiss() {
+        runOnMain {
+            pendingDismissClose = false
+            mainHandler.removeCallbacks(dismissCloseRunnable)
+            mainHandler.removeCallbacks(ttsWatchdogRunnable)
+            mainHandler.removeCallbacks(restartListenRunnable)
+            setLiveMode(false)
+            overlayTtsSpeaking = false
+            LyraOverlayBus.isAudioPlaying.value = false
+            pauseListening(destroyRecognizer = true)
+            runCatching { liveClient?.disconnect() }
+            com.lyra.assistant.ai.LyraVoiceManager.abandonSpeechFocus(applicationContext)
+            // onDestroy() resets LyraOverlayBus.running=false, isLiveModeActive=false,
+            // releases AudioRecord/SpeechRecognizer, and resumes Vosk after 800ms delay.
+            stopSelf()
+        }
+    }
+
+    private fun handleDismissFarewell(result: com.lyra.assistant.ai.LyraBrainResult) {
+        val parsed = EmotionParser.parse(result.text)
+        pendingDismissClose = true
+        setLiveMode(false)
+        mainHandler.removeCallbacks(restartListenRunnable)
+        pauseListening(destroyRecognizer = false)
+        LyraOverlayBus.emotion.value = parsed.emotion
+        LyraOverlayBus.caption.value = parsed.cleanText.take(120)
+        Toast.makeText(this@LyraOverlayService, parsed.cleanText, Toast.LENGTH_SHORT).show()
+        // Safety fallback in case TTS never calls onDone
+        mainHandler.removeCallbacks(dismissCloseRunnable)
+        mainHandler.postDelayed(dismissCloseRunnable, 10_000L)
+        speakFromOverlay(result.text, parsed.emotion)
+    }
+
     private val ttsWatchdogRunnable = Runnable {
+        if (pendingDismissClose) {
+            closeOrbAfterDismiss()
+            return@Runnable
+        }
         if (overlayTtsSpeaking || LyraOverlayBus.isAudioPlaying.value) {
             android.util.Log.w("LyraOverlayService", "TTS watchdog clearing stuck speaking flags")
             overlayTtsSpeaking = false
@@ -360,6 +404,11 @@ class LyraOverlayService : Service() {
                     lastCallbackMs = 0L
                     LyraOverlayBus.isAudioPlaying.value = false
                     lastTtsDoneMs = System.currentTimeMillis()
+                    if (pendingDismissClose) {
+                        // Goodbye TTS finished — close Orb and let onDestroy() resume Vosk after 800ms
+                        closeOrbAfterDismiss()
+                        return@runOnMain
+                    }
                     if (isLiveModeActive && !LyraOverlayBus.muted.value && !LyraOverlayBus.appMicActive.value && liveClient?.isConnected() != true) {
                         // Automatically restart listening after ~600ms post-playback cooldown inside TTS onDone
                         LyraOverlayBus.state.value = LyraState.IDLE
@@ -1093,6 +1142,10 @@ class LyraOverlayService : Service() {
         val effectiveEmotion = if (parsed.emotion != LyraEmotion.NEUTRAL) parsed.emotion else emotion
         val clean = parsed.cleanText.trim()
         if (clean.isEmpty()) {
+            if (pendingDismissClose) {
+                closeOrbAfterDismiss()
+                return
+            }
             if (isLiveModeActive && !LyraOverlayBus.muted.value && !LyraOverlayBus.appMicActive.value) {
                 LyraOverlayBus.state.value = LyraState.IDLE
                 scheduleListeningRestart(400L)
@@ -1103,6 +1156,10 @@ class LyraOverlayService : Service() {
         if (LyraOverlayBus.stealthMode.value) {
             LyraOverlayBus.caption.value = clean.take(120)
             LyraOverlayBus.state.value = LyraState.IDLE
+            if (pendingDismissClose) {
+                mainHandler.postDelayed({ closeOrbAfterDismiss() }, 600L)
+                return
+            }
             if (isLiveModeActive && !LyraOverlayBus.muted.value && !LyraOverlayBus.appMicActive.value) {
                 scheduleListeningRestart(400L)
             }
@@ -1126,7 +1183,9 @@ class LyraOverlayService : Service() {
                 lastTtsDoneMs = System.currentTimeMillis()
                 com.lyra.assistant.ai.LyraVoiceManager.abandonSpeechFocus(applicationContext)
                 LyraOverlayBus.state.value = LyraState.IDLE
-                if (isLiveModeActive && !LyraOverlayBus.muted.value && !LyraOverlayBus.appMicActive.value) {
+                if (pendingDismissClose) {
+                    closeOrbAfterDismiss()
+                } else if (isLiveModeActive && !LyraOverlayBus.muted.value && !LyraOverlayBus.appMicActive.value) {
                     scheduleListeningRestart(POST_PLAYBACK_COOLDOWN_MS)
                 }
             }
@@ -1146,6 +1205,14 @@ class LyraOverlayService : Service() {
             if (isLiveModeActive && !LyraOverlayBus.muted.value && !isOverlayBusy()) {
                 scheduleListeningRestart(400L)
             }
+            return
+        }
+
+        // -1. Voice dismiss / farewell command ("ab jao", "bye", "goodnight", "band ho jao", etc.)
+        // Handled first so it works instantaneously both online and offline.
+        val dismissResult = LyraBrain.detectDismissIntent(spoken)
+        if (dismissResult != null && dismissResult.shouldCloseOrb) {
+            handleDismissFarewell(dismissResult)
             return
         }
 
@@ -1298,7 +1365,12 @@ class LyraOverlayService : Service() {
         scope.launch {
             try {
                 pendingTranscript = ""
-                val rawReply = brain.reply(spoken)
+                val brainResult = brain.replyWithAction(spoken)
+                if (brainResult.shouldCloseOrb) {
+                    handleDismissFarewell(brainResult)
+                    return@launch
+                }
+                val rawReply = brainResult.text
                 if (rawReply.isBlank()) {
                     if (!brain.isBusy() && LyraOverlayBus.state.value == LyraState.THINKING) {
                         LyraOverlayBus.state.value = LyraState.IDLE

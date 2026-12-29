@@ -31,6 +31,14 @@ Report honestly if a tool returns an error or missing permission/setting. If an 
 
 private const val MAX_TOOL_STEPS = 4
 
+data class LyraBrainResult(
+    val text: String,
+    val action: String? = null
+) {
+    val shouldCloseOrb: Boolean
+        get() = action == LyraBrain.ACTION_CLOSE_ORB
+}
+
 class LyraBrain(
     private val client: GeminiClient,
     private val tools: ToolExecutor,
@@ -47,9 +55,18 @@ class LyraBrain(
     /** True while a Gemini request initiated by this brain instance is still in flight. */
     fun isBusy(): Boolean = isRequestInFlight.get()
 
+    /** Checks dismiss/farewell intents first, returning a [LyraBrainResult] with [ACTION_CLOSE_ORB] when matched. */
+    suspend fun replyWithAction(userText: String): LyraBrainResult {
+        val normalized = userText.trim()
+        if (normalized.isEmpty()) return LyraBrainResult("")
+        detectDismissIntent(normalized)?.let { return it }
+        return LyraBrainResult(text = reply(normalized), action = null)
+    }
+
     suspend fun reply(userText: String): String {
         val normalized = userText.trim()
         if (normalized.isEmpty()) return ""
+        detectDismissIntent(normalized)?.let { return it.text }
         val compareKey = normalized.lowercase().replace(Regex("""[^\p{L}\p{N}\s]"""), "").replace(Regex("""\s+"""), " ").trim()
         val now = System.currentTimeMillis()
         // Atomically drop overlapping calls so two coroutines can never append duplicate user turns.
@@ -111,4 +128,74 @@ class LyraBrain(
                 JSONObject().put("functionResponse", JSONObject().put("name", name).put("response", JSONObject().put("result", output)))
             )
         )
+
+    companion object {
+        const val ACTION_CLOSE_ORB = "CLOSE_ORB"
+
+        private val DISMISS_SKIP_WORDS = listOf(
+            "play", "song", "gaana", "music", "video", "youtube", "spotify",
+            "script", "code", "coding", "write", "likho", "message", "msg", "whatsapp", "email"
+        )
+
+        private val DISMISS_PHRASES = listOf(
+            "tumhara kaam ho gaya",
+            "kaam ho gaya ab jao",
+            "kaam ho gaya",
+            "ab jao",
+            "ab tum jao",
+            "jao ab",
+            "chali jao",
+            "nikal jao",
+            "ja sakti ho",
+            "band ho jao",
+            "so jao",
+            "close orb",
+            "orb band karo",
+            "live orb band karo",
+            "dismiss",
+            "shubh ratri",
+            "good bye",
+            "goodbye",
+            "bye bye",
+            "byebye",
+            "alvida",
+            "see you",
+            "take care bye"
+        )
+
+        private val DISMISS_WORD_REGEXES = listOf(
+            Regex("""\bbye\b"""),
+            Regex("""\bgood\s*night\b"""),
+            Regex("""\bgn\b"""),
+            Regex("""\btata\b"""),
+            Regex("""\bjao\b""")
+        )
+
+        private val NIGHT_REGEX = Regex("""\b(good\s*night|gn|shubh ratri|so jao)\b""")
+
+        /**
+         * Detects Hinglish/English dismiss & farewell commands and returns a sweet GF-style
+         * goodbye line tagged with [ACTION_CLOSE_ORB], or null for normal queries.
+         */
+        fun detectDismissIntent(rawText: String): LyraBrainResult? {
+            val cleaned = rawText.trim().lowercase()
+                .replace(Regex("""[^\p{L}\p{N}\s]"""), " ")
+                .replace(Regex("""\s+"""), " ")
+                .trim()
+            if (cleaned.isEmpty() || cleaned.length > 80) return null
+            if (DISMISS_SKIP_WORDS.any { word -> Regex("""\b${Regex.escape(word)}\b""").containsMatchIn(cleaned) }) {
+                return null
+            }
+            val matched = DISMISS_PHRASES.any { cleaned.contains(it) } ||
+                DISMISS_WORD_REGEXES.any { it.containsMatchIn(cleaned) }
+            if (!matched) return null
+
+            val farewell = if (NIGHT_REGEX.containsMatchIn(cleaned)) {
+                "[sleepy] Goodnight Boss, achhe se so jao... jab bhi zaroorat ho bas 'Hey Lyra' bol dena, main turant aa jaungi! 💕"
+            } else {
+                "[caring] Theek hai Boss, main ja rahi hoon... par jab bhi zaroorat ho bas 'Hey Lyra' bol dena, main turant aa jaungi! 💕"
+            }
+            return LyraBrainResult(text = farewell, action = ACTION_CLOSE_ORB)
+        }
+    }
 }
