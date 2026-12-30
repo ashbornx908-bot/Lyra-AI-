@@ -45,6 +45,7 @@ class BackgroundMusicService : Service() {
     private val ioExecutor = Executors.newSingleThreadExecutor()
     private var mediaPlayer: MediaPlayer? = null
     private var pendingResolveTimeout: Runnable? = null
+    private var resolveRequestSeq = 0
     private var termuxResultReceiver: BroadcastReceiver? = null
     private var lastQuery: String = ""
     private var currentSourceLabel: String = ""
@@ -223,10 +224,12 @@ class BackgroundMusicService : Service() {
             return
         }
 
+        val reqSeq = ++resolveRequestSeq
         updateNotification("Resolving audio: $query", paused = false)
         val resultIntent = Intent(this, BackgroundMusicService::class.java).apply {
             action = ACTION_TERMUX_RESULT
             putExtra(EXTRA_QUERY, query)
+            putExtra(EXTRA_REQUEST_SEQ, reqSeq)
         }
         val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
@@ -240,7 +243,14 @@ class BackgroundMusicService : Service() {
             putExtra(TERMUX_EXTRA_COMMAND_PATH, TERMUX_YTDLP_PATH)
             putExtra(
                 TERMUX_EXTRA_ARGUMENTS,
-                arrayOf("-f", "bestaudio", "-g", "ytsearch1:$query")
+                arrayOf(
+                    "--no-warnings",
+                    "--no-playlist",
+                    "-f",
+                    "bestaudio[ext=m4a]/bestaudio",
+                    "-g",
+                    "ytsearch1:$query"
+                )
             )
             putExtra(TERMUX_EXTRA_WORKDIR, "/data/data/com.termux/files/home")
             putExtra(TERMUX_EXTRA_BACKGROUND, true)
@@ -263,10 +273,10 @@ class BackgroundMusicService : Service() {
 
         val timeout = Runnable {
             pendingResolveTimeout = null
-            if (!isPlaying && currentTitle.isBlank()) {
-                Log.w(TAG, "Termux yt-dlp resolution timed out for '$query'")
+            if (reqSeq == resolveRequestSeq) {
+                Log.w(TAG, "Termux yt-dlp resolution timed out for '$query' (req=$reqSeq)")
                 showToast("Stream link timeout ho gaya. Termux mein yt-dlp aur internet check karo.")
-                stopSelf()
+                if (!isPlaying && currentTitle.isBlank()) stopSelf()
             }
         }
         pendingResolveTimeout = timeout
@@ -274,6 +284,11 @@ class BackgroundMusicService : Service() {
     }
 
     private fun handleTermuxResult(intent: Intent) {
+        val reqSeq = intent.getIntExtra(EXTRA_REQUEST_SEQ, resolveRequestSeq)
+        if (reqSeq != resolveRequestSeq) {
+            Log.d(TAG, "Ignoring stale Termux result req=$reqSeq (latest=$resolveRequestSeq)")
+            return
+        }
         cancelResolveTimeout()
         val query = intent.getStringExtra(EXTRA_QUERY).orEmpty().ifBlank { lastQuery }
         val resultBundle = intent.getBundleExtra("result")
@@ -288,11 +303,11 @@ class BackgroundMusicService : Service() {
         if (streamUrl.isNullOrBlank()) {
             Log.w(TAG, "Termux yt-dlp returned no URL (exit=$exitCode, stderr=${stderr.take(180)})")
             showToast("Audio stream nahi mila ($query). Termux mein yt-dlp update karke try karo.")
-            stopSelf()
+            if (!isPlaying && currentTitle.isBlank()) stopSelf()
             return
         }
 
-        Log.d(TAG, "Resolved audio-only stream URL for '$query'")
+        Log.d(TAG, "Resolved audio-only stream URL for '$query' (req=$reqSeq)")
         startMediaPlayer(uri = null, pathOrUrl = streamUrl, title = query, sourceLabel = "Stream")
     }
 
@@ -511,6 +526,7 @@ class BackgroundMusicService : Service() {
         const val ACTION_STOP = "com.lyra.assistant.music.STOP"
         const val ACTION_TERMUX_RESULT = "com.lyra.assistant.music.TERMUX_RESULT"
         const val EXTRA_QUERY = "extra_music_query"
+        const val EXTRA_REQUEST_SEQ = "extra_music_request_seq"
 
         // Termux RUN_COMMAND contract
         private const val TERMUX_PACKAGE = "com.termux"

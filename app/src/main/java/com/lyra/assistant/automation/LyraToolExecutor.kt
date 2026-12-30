@@ -165,10 +165,10 @@ class LyraToolExecutor(
             runCatching { context.startActivity(webIntent) }.isSuccess -> "web"
             else -> return "error: could not open YouTube"
         }
-        if (launched != "web" && LyraAccessibilityService.instance != null) {
-            delay(2_200L)
-            val tapped = LyraAccessibilityService.instance?.playFirstMediaResult("com.google.android.youtube") == true
-            if (tapped) return "ok: opened and started playing '$q' on YouTube"
+        if (launched != "web") {
+            LyraAccessibilityService.armYouTubeAutoPlay(
+                LyraAccessibilityService.YOUTUBE_AUTO_PLAY_TIMEOUT_MS
+            )
         }
         return when (launched) {
             "app" -> "ok: playing '$q' on YouTube"

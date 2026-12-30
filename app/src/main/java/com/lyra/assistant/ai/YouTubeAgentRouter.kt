@@ -555,12 +555,10 @@ object YouTubeAgentRouter {
             else -> return "YouTube open nahi ho paaya Boss."
         }
 
-        if (launched != "web" && LyraAccessibilityService.instance != null) {
-            Handler(Looper.getMainLooper()).postDelayed({
-                runCatching {
-                    LyraAccessibilityService.instance?.playFirstMediaResult("com.google.android.youtube")
-                }
-            }, 2_200L)
+        if (launched != "web") {
+            LyraAccessibilityService.armYouTubeAutoPlay(
+                LyraAccessibilityService.YOUTUBE_AUTO_PLAY_TIMEOUT_MS
+            )
         }
         return when (launched) {
             "app" -> "YouTube par '$q' chala rahi hoon!"
