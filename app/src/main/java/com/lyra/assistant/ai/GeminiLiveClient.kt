@@ -121,10 +121,11 @@ class GeminiLiveClient(
         setupTimeoutJob?.cancel()
         touchActivity()
         val model = models[modelIndex]
-        val keyHint = if (trimmedKey.length <= 4) "len=${trimmedKey.length} tail=***" else "len=${trimmedKey.length} tail=***${trimmedKey.takeLast(4)}"
+        val voiceId = LyraVoiceManager.GEMINI_LIVE_VOICE_NAME
+        val keyHint = "first6=${trimmedKey.take(6)} len=${trimmedKey.length} hasWs=${trimmedKey.any { it.isWhitespace() }}"
         val url = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=$trimmedKey"
         val request = Request.Builder().url(url).build()
-        Log.d(TAG, "Connecting Gemini Live model=$model keyHint=$keyHint")
+        Log.d(TAG, "Connecting Gemini Live voice_id=$voiceId model_id=$model $keyHint")
 
         val ws = httpClient.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(ws: WebSocket, response: Response) {
@@ -143,14 +144,14 @@ class GeminiLiveClient(
 
             override fun onClosing(ws: WebSocket, code: Int, reason: String) {
                 if (code != 1000) {
-                    Log.e(TTS_LOG_TAG, "Live WS closing ws_code=$code model_id=$model keyHint=$keyHint reason=$reason")
+                    Log.e(TTS_LOG_TAG, "WS onClosing code=$code reason=$reason voice_id=$voiceId model_id=$model $keyHint body=")
                 }
                 ws.close(1000, null)
             }
 
             override fun onClosed(ws: WebSocket, code: Int, reason: String) {
                 if (code != 1000) {
-                    Log.e(TTS_LOG_TAG, "Live WS closed ws_code=$code model_id=$model keyHint=$keyHint reason=$reason")
+                    Log.e(TTS_LOG_TAG, "WS onClosed code=$code reason=$reason voice_id=$voiceId model_id=$model $keyHint body=")
                 }
                 val detail = if (reason.isNotBlank()) "closed($code: ${reason.take(120)})" else "closed($code)"
                 handleDisconnect(trimmedKey, detail)
@@ -158,10 +159,11 @@ class GeminiLiveClient(
 
             override fun onFailure(ws: WebSocket, t: Throwable, response: Response?) {
                 val httpCode = response?.code
+                val httpReason = response?.message.orEmpty()
                 val respBody = runCatching { response?.peekBody(1024)?.string().orEmpty() }.getOrDefault("")
                 Log.e(
                     TTS_LOG_TAG,
-                    "Live WS FAILED http=$httpCode model_id=$model keyHint=$keyHint error=${t.javaClass.simpleName}: ${t.message} body=${respBody.take(500)}"
+                    "WS onFailure code=$httpCode reason=${httpReason.ifBlank { t.javaClass.simpleName + ":" + t.message }} voice_id=$voiceId model_id=$model $keyHint body=${respBody.take(1000)}"
                 )
                 val detail = when (httpCode) {
                     401, 403 -> "HTTP $httpCode unauthorized"
@@ -251,11 +253,19 @@ class GeminiLiveClient(
         val root = runCatching { JSONObject(raw) }.getOrNull() ?: return
 
         if (root.has("error")) {
-            val errMsg = root.optJSONObject("error")?.optString("message").orEmpty()
+            val errObj = root.optJSONObject("error")
+            val errCode = errObj?.opt("code")?.toString().orEmpty()
+            val errMsg = errObj?.optString("message").orEmpty()
                 .ifBlank { "live server error" }
-            Log.w(TAG, "Gemini Live server error: $errMsg")
+            val trimmedKey = apiKey.trim()
+            val keyHint = "first6=${trimmedKey.take(6)} len=${trimmedKey.length}"
+            val model = models.getOrElse(modelIndex) { models.first() }
+            Log.e(
+                TTS_LOG_TAG,
+                "WS server error code=$errCode reason=$errMsg voice_id=${LyraVoiceManager.GEMINI_LIVE_VOICE_NAME} model_id=$model $keyHint body=${raw.take(1000)}"
+            )
             runCatching { ws.close(1000, "server error") }
-            handleDisconnect(apiKey.trim(), errMsg.take(60))
+            handleDisconnect(trimmedKey, errMsg.take(60))
             return
         }
 
