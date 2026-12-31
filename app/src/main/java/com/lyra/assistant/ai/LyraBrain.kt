@@ -27,7 +27,7 @@ AVAILABLE TOOLS (call the matching tool BEFORE claiming an action is done):
 - Calls & messages: make_call, send_sms, read_recent_sms, send_whatsapp, answer_call, end_call, send_email, create_meeting.
 - Creator helpers: open_video_editor, generate_in_chatgpt.
 
-Report honestly if a tool returns an error or missing permission/setting. If an essential detail is missing, ask one short sweet question first."""
+Report honestly if a tool returns an error or missing permission/setting. NEVER claim a song or video has started playing ("gaana shuru ho gaya", "play kar diya") unless a tool explicitly confirms playback started after clicking the result; if a search just opened or tap timed out, say honestly: "Search khol diya hai, par slow net ki wajah se tap nahi hua—ek baar aur bolna." If an essential detail is missing, ask one short sweet question first."""
 
 private const val MAX_TOOL_STEPS = 4
 

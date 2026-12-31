@@ -436,6 +436,19 @@ class LyraOverlayService : Service() {
         ScreenCaptureService.frameListener = { jpeg ->
             liveClient?.sendJpegFrame(jpeg)
         }
+        com.lyra.assistant.actions.LyraAccessibilityService.autoPlayStatusListener = { _, _, clicked, message ->
+            runOnMain {
+                if (!isServiceRunning) return@runOnMain
+                Toast.makeText(this@LyraOverlayService, message, Toast.LENGTH_SHORT).show()
+                // Only speak the honest status when not already speaking something else
+                if (!overlayTtsSpeaking && !LyraOverlayBus.isAudioPlaying.value) {
+                    speakFromOverlay(
+                        message,
+                        if (clicked) LyraEmotion.HAPPY else LyraEmotion.CARING
+                    )
+                }
+            }
+        }
         scope.launch {
             LyraOverlayBus.state.collect { state ->
                 orbView?.setLyraState(state)
@@ -609,6 +622,7 @@ class LyraOverlayService : Service() {
         stopLiveModeAndSpeech()
         mainHandler.removeCallbacksAndMessages(null)
         ScreenCaptureService.frameListener = null
+        com.lyra.assistant.actions.LyraAccessibilityService.autoPlayStatusListener = null
         runCatching { ScreenCaptureService.stop(applicationContext) }
         runCatching { visionHelper?.release() }
         visionHelper = null

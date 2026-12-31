@@ -556,13 +556,15 @@ object YouTubeAgentRouter {
         }
 
         if (launched != "web") {
-            LyraAccessibilityService.armYouTubeAutoPlay(
-                LyraAccessibilityService.YOUTUBE_AUTO_PLAY_TIMEOUT_MS
+            LyraAccessibilityService.armAutoPlay(
+                targetPackage = LyraAccessibilityService.PKG_YOUTUBE,
+                query = q,
+                timeoutMs = LyraAccessibilityService.AUTO_PLAY_TIMEOUT_MS
             )
         }
         return when (launched) {
-            "app" -> "YouTube par '$q' chala rahi hoon!"
-            "search" -> "YouTube par '$q' search kar rahi hoon, abhi play karti hoon!"
+            "app" -> "YouTube par '$q' search khol rahi hoon, result aate hi play karti hoon!"
+            "search" -> "YouTube par '$q' search kar rahi hoon, result aate hi play karti hoon!"
             else -> "YouTube browser mein '$q' khol diya."
         }
     }

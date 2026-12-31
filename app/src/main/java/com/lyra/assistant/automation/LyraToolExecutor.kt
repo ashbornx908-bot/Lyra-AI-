@@ -165,14 +165,16 @@ class LyraToolExecutor(
             runCatching { context.startActivity(webIntent) }.isSuccess -> "web"
             else -> return "error: could not open YouTube"
         }
-        if (launched != "web") {
-            LyraAccessibilityService.armYouTubeAutoPlay(
-                LyraAccessibilityService.YOUTUBE_AUTO_PLAY_TIMEOUT_MS
-            )
+        if (launched != "web" && LyraAccessibilityService.instance != null) {
+            val clicked = awaitUniversalAutoPlay(LyraAccessibilityService.PKG_YOUTUBE, q)
+            return if (clicked) {
+                "ok: clicked first result and started playing '$q' on YouTube"
+            } else {
+                "failed: ${LyraAccessibilityService.HONEST_TAP_FAILED_MESSAGE}"
+            }
         }
         return when (launched) {
-            "app" -> "ok: playing '$q' on YouTube"
-            "search" -> "ok: opened YouTube search for '$q'"
+            "app", "search" -> "ok: opened YouTube search for '$q' (enable Accessibility Service for auto-play tap; do NOT claim it already started playing)"
             else -> "ok: opened YouTube in browser for '$q'"
         }
     }
@@ -180,7 +182,7 @@ class LyraToolExecutor(
     private suspend fun playSpotify(query: String): String {
         val q = query.trim().ifEmpty { "top hits" }
         val playIntent = Intent(MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH).apply {
-            setPackage("com.spotify.music")
+            setPackage(LyraAccessibilityService.PKG_SPOTIFY)
             putExtra(MediaStore.EXTRA_MEDIA_FOCUS, "vnd.android.cursor.item/*")
             putExtra(SearchManager.QUERY, q)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -196,14 +198,32 @@ class LyraToolExecutor(
             else -> return "error: could not open Spotify"
         }
         if (launched != "web" && LyraAccessibilityService.instance != null) {
-            delay(2_200L)
-            val tapped = LyraAccessibilityService.instance?.playFirstMediaResult("com.spotify.music") == true
-            if (tapped) return "ok: opened and started playing '$q' on Spotify"
+            val clicked = awaitUniversalAutoPlay(LyraAccessibilityService.PKG_SPOTIFY, q)
+            return if (clicked) {
+                "ok: clicked first song result and started playing '$q' on Spotify"
+            } else {
+                "failed: ${LyraAccessibilityService.HONEST_TAP_FAILED_MESSAGE}"
+            }
         }
         return when (launched) {
-            "app" -> "ok: playing '$q' on Spotify"
-            "search" -> "ok: opened Spotify search for '$q'"
+            "app", "search" -> "ok: opened Spotify search for '$q' (enable Accessibility Service for auto-play tap; do NOT claim it already started playing)"
             else -> "ok: opened Spotify in browser for '$q'"
+        }
+    }
+
+    private suspend fun awaitUniversalAutoPlay(targetPackage: String, query: String): Boolean {
+        val result = kotlinx.coroutines.CompletableDeferred<Boolean>()
+        LyraAccessibilityService.armAutoPlay(
+            targetPackage = targetPackage,
+            query = query,
+            timeoutMs = LyraAccessibilityService.AUTO_PLAY_TIMEOUT_MS,
+            onResult = { clicked, _ -> result.complete(clicked) }
+        )
+        return kotlinx.coroutines.withTimeoutOrNull(LyraAccessibilityService.AUTO_PLAY_TIMEOUT_MS + 1_500L) {
+            result.await()
+        } ?: run {
+            LyraAccessibilityService.clearAutoPlay()
+            false
         }
     }
 

@@ -17,50 +17,127 @@ class LyraAccessibilityService : AccessibilityService() {
     private var pendingAutoPlayRunnable: Runnable? = null
 
     companion object {
-        private const val TAG = "LYRA_YT"
-        private const val YOUTUBE_PKG = "com.google.android.youtube"
-        const val YOUTUBE_AUTO_PLAY_TIMEOUT_MS = 10_000L
-        private const val AUTO_PLAY_POLL_DELAY_MS = 1_500L
-        private const val AUTO_PLAY_MAX_RETRIES = 3
+        private const val TAG = "LYRA_AUTOPLAY"
+        const val PKG_YOUTUBE = "com.google.android.youtube"
+        const val PKG_YOUTUBE_MUSIC = "com.google.android.apps.youtube.music"
+        const val PKG_SPOTIFY = "com.spotify.music"
 
-        private val AD_WORD_REGEX = Regex("""\b(sponsored|advertisement|promoted|paid promotion|ads?)\b""", RegexOption.IGNORE_CASE)
-        private val SKIP_ID_TOKENS = listOf("chip", "filter", "search_box", "search_edit", "search_plate", "toolbar", "tab", "menu", "overflow", "voice_search", "avatar", "subscribe")
+        const val AUTO_PLAY_TIMEOUT_MS = 12_000L
+        private const val AUTO_PLAY_POLL_DELAY_MS = 1_200L
+        private const val AUTO_PLAY_MAX_RETRIES = 5
+
+        const val HONEST_TAP_FAILED_MESSAGE =
+            "Search khol diya hai, par slow net ki wajah se tap nahi hua—ek baar aur bolna."
+
+        private val AD_WORD_REGEX = Regex(
+            """\b(sponsored|advertisement|promoted|paid promotion|ads?)\b""",
+            RegexOption.IGNORE_CASE
+        )
+        private val EXACT_FILTER_CHIPS = setOf(
+            "all", "songs", "song", "videos", "video", "shorts", "short",
+            "albums", "album", "playlists", "playlist", "artists", "artist",
+            "podcasts", "podcast", "episodes", "profiles", "audiobooks",
+            "top", "channels", "genres", "moods", "live", "watched",
+            "unwatched", "recently uploaded", "new to you", "music", "movies",
+            "explore", "filters", "top results", "more", "see all", "show all"
+        )
+        private val SKIP_ID_TOKENS = listOf(
+            "chip", "filter", "search_box", "search_edit", "search_plate",
+            "search_bar", "query", "toolbar", "tab", "menu", "overflow",
+            "voice_search", "avatar", "subscribe", "clear_button", "back_button",
+            "bottom_nav", "navigation_bar", "action_bar"
+        )
         private val SKIP_DESC_PHRASES = listOf(
             "sponsored", "advertisement", "promoted", "paid promotion",
-            "search youtube", "search box", "navigate up", "more options",
-            "action menu", "filter", "clear search", "voice search",
+            "search youtube", "search spotify", "search box", "navigate up",
+            "more options", "action menu", "clear search", "voice search",
             "subscriptions", "shorts", "home", "library", "you", "create",
-            "notifications", "cast", "more actions", "share", "subscribe"
+            "notifications", "cast", "more actions", "share", "subscribe",
+            "context menu", "options", "go back"
         )
-        private val PLAYER_ID_TOKENS = listOf("player_view", "watch_player", "player_control_play_pause", "youtube_controls", "reel_player")
-        private val PLAYER_DESC_PHRASES = listOf("pause video", "replay video", "minimize player", "exit fullscreen", "enter fullscreen")
+        private val PLAYER_ID_TOKENS = listOf(
+            "player_view", "watch_player", "player_control_play_pause",
+            "youtube_controls", "reel_player", "now_playing_bar",
+            "track_info_view", "play_pause_button"
+        )
+        private val PLAYER_DESC_PHRASES = listOf(
+            "pause video", "replay video", "minimize player", "exit fullscreen",
+            "pause track", "pause song", "now playing"
+        )
 
         var instance: LyraAccessibilityService? = null
             private set
 
         @Volatile
-        var pendingYouTubeAutoPlay: Boolean = false
+        var pendingAutoPlayTarget: String? = null
             private set
 
         @Volatile
-        private var pendingYouTubeDeadlineMs: Long = 0L
+        var pendingAutoPlayQuery: String? = null
+            private set
+
+        @Volatile
+        var lastAutoPlayQuery: String? = null
+            private set
+
+        @Volatile
+        private var pendingAutoPlayDeadlineMs: Long = 0L
+
+        @Volatile
+        private var pendingAutoPlayCallback: ((clicked: Boolean, message: String) -> Unit)? = null
+
+        /** Optional process-level listener (wired by LyraOverlayService while active) for honest spoken feedback. */
+        @Volatile
+        var autoPlayStatusListener: ((pkg: String?, query: String?, clicked: Boolean, message: String) -> Unit)? = null
 
         /**
-         * Arms a short-lived YouTube auto-play trigger (default 10s timeout).
-         * Polls up to 3 times (1.5s delay) once YouTube is visible to click the first real video result.
+         * Arms universal media auto-play across Spotify, YouTube, YouTube Music, or any media app.
+         * Polls every 1.2s (max 5 retries) within a 12-second timeout.
+         * Pending state is cleared on successful ACTION_CLICK or when retries/timeout exhaust.
          */
-        fun armYouTubeAutoPlay(timeoutMs: Long = YOUTUBE_AUTO_PLAY_TIMEOUT_MS) {
-            pendingYouTubeAutoPlay = true
-            pendingYouTubeDeadlineMs = System.currentTimeMillis() + timeoutMs
-            Log.d(TAG, "Armed pendingYouTubeAutoPlay for ${timeoutMs}ms")
-            instance?.scheduleYouTubeAutoPlayPoll(attempt = 0, delayMs = AUTO_PLAY_POLL_DELAY_MS)
+        fun armAutoPlay(
+            targetPackage: String?,
+            query: String?,
+            timeoutMs: Long = AUTO_PLAY_TIMEOUT_MS,
+            onResult: ((clicked: Boolean, message: String) -> Unit)? = null
+        ) {
+            val cleanQuery = query?.trim()?.takeIf { it.isNotEmpty() }
+            pendingAutoPlayTarget = targetPackage?.trim()?.takeIf { it.isNotEmpty() }
+            pendingAutoPlayQuery = cleanQuery
+            if (cleanQuery != null) lastAutoPlayQuery = cleanQuery
+            pendingAutoPlayDeadlineMs = System.currentTimeMillis() + timeoutMs
+            pendingAutoPlayCallback = onResult
+            Log.d(TAG, "Armed autoPlay target=$pendingAutoPlayTarget query='$pendingAutoPlayQuery' timeout=${timeoutMs}ms")
+            instance?.scheduleAutoPlayPoll(attempt = 0, delayMs = AUTO_PLAY_POLL_DELAY_MS)
         }
 
-        /** Immediately cancels any pending YouTube auto-play flag and polling callback. */
-        fun clearYouTubeAutoPlay() {
-            pendingYouTubeAutoPlay = false
-            pendingYouTubeDeadlineMs = 0L
-            instance?.cancelYouTubeAutoPlayPoll()
+        /** Clears pending universal auto-play state and cancels any queued polling runnable. */
+        fun clearAutoPlay() {
+            pendingAutoPlayTarget = null
+            pendingAutoPlayQuery = null
+            pendingAutoPlayDeadlineMs = 0L
+            pendingAutoPlayCallback = null
+            instance?.cancelAutoPlayPoll()
+        }
+
+        private fun finishAutoPlay(targetPkg: String?, query: String?, clicked: Boolean, message: String) {
+            val cb = pendingAutoPlayCallback
+            val listener = autoPlayStatusListener
+            clearAutoPlay()
+            Log.d(TAG, "Finished autoPlay target=$targetPkg query='$query' clicked=$clicked msg='$message'")
+            if (cb != null) {
+                cb(clicked, message)
+            } else if (listener != null) {
+                listener(targetPkg, query, clicked, message)
+            } else {
+                instance?.let { svc ->
+                    svc.mainHandler.post {
+                        runCatching {
+                            android.widget.Toast.makeText(svc.applicationContext, message, android.widget.Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -70,69 +147,84 @@ class LyraAccessibilityService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        if (!pendingYouTubeAutoPlay) return
-        if (System.currentTimeMillis() > pendingYouTubeDeadlineMs) {
-            Log.d(TAG, "pendingYouTubeAutoPlay timed out — resetting")
-            clearYouTubeAutoPlay()
+        val deadline = pendingAutoPlayDeadlineMs
+        if (deadline == 0L) return
+        if (System.currentTimeMillis() > deadline) {
+            finishAutoPlay(pendingAutoPlayTarget, pendingAutoPlayQuery, false, HONEST_TAP_FAILED_MESSAGE)
             return
         }
-        val pkg = event?.packageName?.toString()
-        if (pkg == YOUTUBE_PKG && pendingAutoPlayRunnable == null) {
-            Log.d(TAG, "Detected YouTube window event — scheduling auto-play check")
-            scheduleYouTubeAutoPlayPoll(attempt = 0, delayMs = AUTO_PLAY_POLL_DELAY_MS)
+        val eventPkg = event?.packageName?.toString() ?: return
+        val target = pendingAutoPlayTarget
+        val isTargetMatch = if (target != null) eventPkg == target else eventPkg != packageName
+        if (isTargetMatch && pendingAutoPlayRunnable == null) {
+            Log.d(TAG, "Detected target app window ($eventPkg) — scheduling universal auto-play poll")
+            scheduleAutoPlayPoll(attempt = 0, delayMs = AUTO_PLAY_POLL_DELAY_MS)
         }
     }
 
     override fun onInterrupt() {}
 
     override fun onDestroy() {
-        cancelYouTubeAutoPlayPoll()
+        cancelAutoPlayPoll()
         if (instance === this) {
-            pendingYouTubeAutoPlay = false
-            pendingYouTubeDeadlineMs = 0L
+            pendingAutoPlayTarget = null
+            pendingAutoPlayQuery = null
+            pendingAutoPlayDeadlineMs = 0L
+            pendingAutoPlayCallback = null
             instance = null
         }
         super.onDestroy()
     }
 
-    private fun cancelYouTubeAutoPlayPoll() {
+    private fun cancelAutoPlayPoll() {
         pendingAutoPlayRunnable?.let { mainHandler.removeCallbacks(it) }
         pendingAutoPlayRunnable = null
     }
 
-    private fun scheduleYouTubeAutoPlayPoll(attempt: Int, delayMs: Long) {
-        cancelYouTubeAutoPlayPoll()
+    private fun scheduleAutoPlayPoll(attempt: Int, delayMs: Long) {
+        cancelAutoPlayPoll()
         val task = Runnable {
             pendingAutoPlayRunnable = null
-            if (!pendingYouTubeAutoPlay) return@Runnable
-            if (System.currentTimeMillis() > pendingYouTubeDeadlineMs) {
-                Log.d(TAG, "pendingYouTubeAutoPlay expired before attempt $attempt")
-                clearYouTubeAutoPlay()
+            val deadline = pendingAutoPlayDeadlineMs
+            if (deadline == 0L) return@Runnable
+            val target = pendingAutoPlayTarget
+            val query = pendingAutoPlayQuery
+            if (System.currentTimeMillis() > deadline) {
+                finishAutoPlay(target, query, false, HONEST_TAP_FAILED_MESSAGE)
                 return@Runnable
             }
             val root = rootInActiveWindow
-            if (root?.packageName?.toString() == YOUTUBE_PKG) {
-                if (isYouTubePlayerVisible(root)) {
-                    Log.d(TAG, "YouTube player already active — clearing pendingYouTubeAutoPlay")
-                    clearYouTubeAutoPlay()
-                    return@Runnable
-                }
-                val clicked = clickFirstYouTubeVideoResult(root)
-                if (clicked) {
-                    Log.d(TAG, "Clicked first YouTube video result on attempt ${attempt + 1}")
-                    clearYouTubeAutoPlay()
-                    return@Runnable
-                }
-                Log.d(TAG, "Attempt ${attempt + 1}/$AUTO_PLAY_MAX_RETRIES: no video card ready yet")
+            val activePkg = root?.packageName?.toString()
+            val matchesTarget = if (target != null) {
+                activePkg == target
             } else {
-                Log.d(TAG, "Attempt ${attempt + 1}/$AUTO_PLAY_MAX_RETRIES: active window is ${root?.packageName}")
+                activePkg != null && activePkg != packageName
+            }
+            if (root != null && matchesTarget) {
+                val clicked = clickFirstMediaResultUniversal(root, activePkg, query)
+                if (clicked) {
+                    val label = query?.let { "'$it' " }.orEmpty()
+                    val msg = "${label}shuru ho gaya!"
+                    Log.d(TAG, "ACTION_CLICK succeeded on attempt ${attempt + 1} pkg=$activePkg query='$query'")
+                    finishAutoPlay(activePkg, query, true, msg)
+                    return@Runnable
+                }
+                if (isMediaPlayerAlreadyActive(root, activePkg, query)) {
+                    val label = query?.let { "'$it' " }.orEmpty()
+                    Log.d(TAG, "Media player already active on attempt ${attempt + 1} pkg=$activePkg")
+                    finishAutoPlay(activePkg, query, true, "${label}shuru ho gaya!")
+                    return@Runnable
+                }
+                Log.d(TAG, "Attempt ${attempt + 1}/$AUTO_PLAY_MAX_RETRIES: no matching result row ready in $activePkg")
+            } else {
+                Log.d(TAG, "Attempt ${attempt + 1}/$AUTO_PLAY_MAX_RETRIES: active window is $activePkg (waiting for $target)")
             }
 
-            if (attempt + 1 < AUTO_PLAY_MAX_RETRIES && System.currentTimeMillis() < pendingYouTubeDeadlineMs) {
-                scheduleYouTubeAutoPlayPoll(attempt + 1, AUTO_PLAY_POLL_DELAY_MS)
+            if (attempt + 1 < AUTO_PLAY_MAX_RETRIES && System.currentTimeMillis() < deadline) {
+                scheduleAutoPlayPoll(attempt + 1, AUTO_PLAY_POLL_DELAY_MS)
             } else {
-                Log.d(TAG, "Exhausted YouTube auto-play retries — resetting pendingYouTubeAutoPlay")
-                clearYouTubeAutoPlay()
+                Log.d(TAG, "Exhausted $AUTO_PLAY_MAX_RETRIES retries for target=$target query='$query'")
+                finishAutoPlay(target, query, false, HONEST_TAP_FAILED_MESSAGE)
             }
         }
         pendingAutoPlayRunnable = task
@@ -317,67 +409,39 @@ class LyraAccessibilityService : AccessibilityService() {
         return dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
     }
 
-    /** Attempts to tap a Play button or first playable video/song result on screen. */
-    fun playFirstMediaResult(packageName: String? = null): Boolean {
+    /**
+     * Universal media result clicker for Spotify, YouTube, YouTube Music, and any other media app.
+     * Returns true ONLY if ACTION_CLICK actually succeeded on a valid non-ad, non-chip result row.
+     */
+    fun playFirstMediaResult(packageName: String? = null, query: String? = null): Boolean {
         val root = rootInActiveWindow ?: return false
-        if (packageName != null && root.packageName?.toString() != packageName) return false
-        if (packageName == YOUTUBE_PKG) {
-            return clickFirstYouTubeVideoResult(root)
-        }
-
-        // 1. Prefer an explicit "Play" button first for non-YouTube apps (e.g. Spotify)
-        val playLabels = listOf("Play", "Play all", "Shuffle play")
-        for (label in playLabels) {
-            val matches = root.findAccessibilityNodeInfosByText(label)
-            for (node in matches) {
-                if (node.isPassword || !node.isVisibleToUser) continue
-                var cur: AccessibilityNodeInfo? = node
-                while (cur != null) {
-                    if (cur.isClickable) {
-                        if (cur.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
-                        break
-                    }
-                    cur = cur.parent
-                }
-            }
-        }
-
-        // 2. Otherwise pick the first substantial clickable card in the content area (skip top search bar)
-        val minY = (resources.displayMetrics.heightPixels * 0.16f).toInt()
-        val maxY = (resources.displayMetrics.heightPixels * 0.85f).toInt()
-        val minWidth = (resources.displayMetrics.widthPixels * 0.35f).toInt()
-        val rect = Rect()
-        fun findCard(node: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
-            if (node == null || node.isPassword || !node.isVisibleToUser) return null
-            if (node.isClickable && !node.isEditable) {
-                node.getBoundsInScreen(rect)
-                val height = rect.bottom - rect.top
-                val width = rect.right - rect.left
-                if (rect.top >= minY && rect.top <= maxY && width >= minWidth && height in 80..950) {
-                    return node
-                }
-            }
-            for (i in 0 until node.childCount) {
-                findCard(node.getChild(i))?.let { return it }
-            }
-            return null
-        }
-        findCard(root)?.let { card ->
-            if (card.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
-            card.getBoundsInScreen(rect)
-            return if (!rect.isEmpty) tapScreen(rect.exactCenterX(), rect.exactCenterY()) else false
-        }
-        return false
+        val activePkg = root.packageName?.toString()
+        if (packageName != null && activePkg != packageName) return false
+        return clickFirstMediaResultUniversal(root, activePkg, query)
     }
 
-    /** Returns true if YouTube is already displaying the watch/video player UI. */
-    private fun isYouTubePlayerVisible(root: AccessibilityNodeInfo): Boolean {
+    /** Returns true if a video/music player appears to already be active for this query. */
+    private fun isMediaPlayerAlreadyActive(
+        root: AccessibilityNodeInfo,
+        activePkg: String?,
+        query: String?
+    ): Boolean {
+        val queryTokens = tokenizeQuery(query)
+        val isYouTubeFamily = activePkg == PKG_YOUTUBE || activePkg == PKG_YOUTUBE_MUSIC
         fun scan(node: AccessibilityNodeInfo?, depth: Int): Boolean {
             if (node == null || depth > 14 || !node.isVisibleToUser) return false
             val resId = node.viewIdResourceName?.lowercase().orEmpty()
-            if (PLAYER_ID_TOKENS.any { resId.contains(it) }) return true
             val desc = node.contentDescription?.toString()?.lowercase().orEmpty()
-            if (PLAYER_DESC_PHRASES.any { desc.contains(it) }) return true
+            if (isYouTubeFamily) {
+                if (PLAYER_ID_TOKENS.any { resId.contains(it) }) return true
+                if (PLAYER_DESC_PHRASES.any { desc.contains(it) }) return true
+            } else if (resId.contains("now_playing_bar") || resId.contains("track_info_view")) {
+                // On Spotify/music apps, confirm the mini-player actually matches the requested query if provided
+                val barText = collectSubtreeLabels(node, maxChars = 240).lowercase()
+                if (queryTokens.isEmpty() || queryTokens.any { barText.contains(it) }) {
+                    if (barText.contains("pause") || desc.contains("pause")) return true
+                }
+            }
             for (i in 0 until node.childCount) {
                 if (scan(node.getChild(i), depth + 1)) return true
             }
@@ -386,65 +450,159 @@ class LyraAccessibilityService : AccessibilityService() {
         return scan(root, 0)
     }
 
+    private fun tokenizeQuery(query: String?): List<String> =
+        query.orEmpty()
+            .lowercase()
+            .split(Regex("""\s+"""))
+            .map { it.replace(Regex("""[^\p{L}\p{N}]"""), "") }
+            .filter { it.length >= 2 }
+
     /**
-     * Finds the first clickable YouTube video result card and performs ACTION_CLICK.
-     * Skips Sponsored/Ad cards, filter chips, horizontal carousels, and the search bar.
+     * Finds the best clickable media result row across Spotify, YouTube, YouTube Music, or any app,
+     * walking up to the clickable parent if needed, and strictly returns true ONLY if ACTION_CLICK succeeds.
      */
-    private fun clickFirstYouTubeVideoResult(root: AccessibilityNodeInfo): Boolean {
+    private fun clickFirstMediaResultUniversal(
+        root: AccessibilityNodeInfo,
+        activePkg: String?,
+        query: String?
+    ): Boolean {
         val screenW = resources.displayMetrics.widthPixels
         val screenH = resources.displayMetrics.heightPixels
-        val minY = (screenH * 0.16f).toInt()
-        val maxY = (screenH * 0.88f).toInt()
-        val minWidth = (screenW * 0.45f).toInt()
-        val minHeight = (screenH * 0.06f).toInt().coerceAtLeast(120)
+        val minY = (screenH * 0.15f).toInt()
+        val maxY = (screenH * 0.89f).toInt()
+        val minWidth = (screenW * 0.40f).toInt()
+        val minHeight = (screenH * 0.055f).toInt().coerceAtLeast(96)
         val maxHeight = (screenH * 0.55f).toInt()
+        val queryTokens = tokenizeQuery(query)
+        val isSpotify = activePkg == PKG_SPOTIFY
         val rect = Rect()
 
-        fun findVideoCard(node: AccessibilityNodeInfo?, depth: Int): AccessibilityNodeInfo? {
-            if (node == null || depth > 18 || node.isPassword || !node.isVisibleToUser) return null
-            if (isSkippableYouTubeNode(node)) return null
+        data class Candidate(
+            val node: AccessibilityNodeInfo,
+            val score: Int,
+            val top: Int,
+            val label: String
+        )
 
-            if (node.isClickable && !node.isEditable && !isInsideHorizontalScroll(node)) {
-                node.getBoundsInScreen(rect)
-                val width = rect.right - rect.left
-                val height = rect.bottom - rect.top
-                val inContentBand = rect.top in minY..maxY
-                val isCardSized = width >= minWidth && height in minHeight..maxHeight
-                if (inContentBand && isCardSized) {
-                    val subtreeText = collectSubtreeLabels(node, maxChars = 400)
-                    val isAd = AD_WORD_REGEX.containsMatchIn(subtreeText)
-                    val isNavOrEmpty = subtreeText.isBlank() ||
-                        SKIP_DESC_PHRASES.any { subtreeText.equals(it, ignoreCase = true) }
-                    if (!isAd && !isNavOrEmpty) {
-                        Log.d(TAG, "Candidate YouTube video card bounds=$rect label=${subtreeText.take(80)}")
-                        return node
-                    } else if (isAd) {
-                        Log.d(TAG, "Skipping Sponsored/Ad YouTube card: ${subtreeText.take(60)}")
-                        return null
+        val candidates = mutableListOf<Candidate>()
+        val seenBounds = mutableSetOf<String>()
+
+        fun scoreLabel(rawLabel: String, tokenMatches: Int): Int {
+            val lower = rawLabel.lowercase()
+            var score = tokenMatches * 100
+            if (isSpotify) {
+                // Strongly prefer actual Song/Track rows over Artist/Playlist/Album rows on Spotify
+                if (lower.contains("song") || lower.contains("track")) score += 60
+                if (lower.contains("artist") && !lower.contains("song")) score -= 35
+                if (lower.contains("playlist") && !lower.contains("song")) score -= 25
+                if (lower.contains("profile")) score -= 50
+            } else {
+                if (lower.contains("official") || lower.contains("song") || lower.contains("video") || lower.contains("music")) {
+                    score += 20
+                }
+            }
+            return score
+        }
+
+        fun scan(node: AccessibilityNodeInfo?, depth: Int) {
+            if (node == null || depth > 20 || candidates.size >= 16 || node.isPassword || !node.isVisibleToUser) return
+            if (isSkippableMediaNode(node)) return
+
+            if (!node.isEditable && !isInsideHorizontalScroll(node)) {
+                val ownText = node.text?.toString()?.trim().orEmpty()
+                val ownDesc = node.contentDescription?.toString()?.trim().orEmpty()
+                val clickableTarget = if (node.isClickable) node else findClickableAncestor(node, maxHops = 3)
+                if (clickableTarget != null &&
+                    !clickableTarget.isEditable &&
+                    !isSkippableMediaNode(clickableTarget) &&
+                    !isInsideHorizontalScroll(clickableTarget)
+                ) {
+                    clickableTarget.getBoundsInScreen(rect)
+                    val width = rect.right - rect.left
+                    val height = rect.bottom - rect.top
+                    val inContentBand = rect.top in minY..maxY
+                    val isRowSized = width >= minWidth && height in minHeight..maxHeight
+                    val boundsKey = "${rect.left},${rect.top},${rect.right},${rect.bottom}"
+                    if (inContentBand && isRowSized && boundsKey !in seenBounds) {
+                        val subtreeLabel = collectSubtreeLabels(clickableTarget, maxChars = 420)
+                        val primaryLabel = ownText.ifBlank { ownDesc }.ifBlank { subtreeLabel }
+                        val isChip = isExactFilterChip(primaryLabel) || isExactFilterChip(subtreeLabel)
+                        val isAd = AD_WORD_REGEX.containsMatchIn(subtreeLabel)
+                        val isNavOrEmpty = subtreeLabel.isBlank() ||
+                            SKIP_DESC_PHRASES.any { subtreeLabel.equals(it, ignoreCase = true) }
+                        if (!isChip && !isAd && !isNavOrEmpty) {
+                            val lowerSubtree = subtreeLabel.lowercase()
+                            val tokenMatches = queryTokens.count { lowerSubtree.contains(it) }
+                            val score = scoreLabel(subtreeLabel, tokenMatches)
+                            seenBounds.add(boundsKey)
+                            candidates.add(Candidate(clickableTarget, score, rect.top, subtreeLabel.take(90)))
+                        }
                     }
                 }
             }
 
             for (i in 0 until node.childCount) {
-                findVideoCard(node.getChild(i), depth + 1)?.let { return it }
+                scan(node.getChild(i), depth + 1)
             }
-            return null
         }
 
-        val card = findVideoCard(root, 0) ?: return false
-        if (card.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
-        card.getBoundsInScreen(rect)
-        return if (!rect.isEmpty) tapScreen(rect.exactCenterX(), rect.exactCenterY()) else false
+        scan(root, 0)
+        if (candidates.isEmpty()) {
+            Log.d(TAG, "No eligible media result rows found in $activePkg (query='$query')")
+            return false
+        }
+
+        // Prefer highest score (query match + Song/Track boost), breaking ties by topmost row on screen
+        val ordered = if (queryTokens.isNotEmpty()) {
+            val matched = candidates.filter { c ->
+                val lower = c.label.lowercase()
+                queryTokens.any { lower.contains(it) }
+            }
+            (if (matched.isNotEmpty()) matched else candidates)
+                .sortedWith(compareByDescending<Candidate> { it.score }.thenBy { it.top })
+        } else {
+            candidates.sortedWith(compareByDescending<Candidate> { it.score }.thenBy { it.top })
+        }
+
+        for (candidate in ordered.take(3)) {
+            val clicked = runCatching {
+                candidate.node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+            }.getOrDefault(false)
+            if (clicked) {
+                Log.d(TAG, "ACTION_CLICK=true pkg=$activePkg score=${candidate.score} label='${candidate.label}'")
+                return true
+            }
+            Log.d(TAG, "ACTION_CLICK=false on candidate label='${candidate.label}' — trying next")
+        }
+        return false
     }
 
-    private fun isSkippableYouTubeNode(node: AccessibilityNodeInfo): Boolean {
+    private fun findClickableAncestor(node: AccessibilityNodeInfo, maxHops: Int): AccessibilityNodeInfo? {
+        var cur: AccessibilityNodeInfo? = node.parent
+        var hops = 0
+        while (cur != null && hops < maxHops) {
+            if (cur.isClickable) return cur
+            cur = cur.parent
+            hops++
+        }
+        return null
+    }
+
+    private fun isExactFilterChip(label: String): Boolean {
+        val cleaned = label.trim().lowercase().replace(Regex("""[^\p{L}\p{N}\s]"""), "").trim()
+        if (cleaned.isEmpty()) return false
+        return cleaned in EXACT_FILTER_CHIPS
+    }
+
+    private fun isSkippableMediaNode(node: AccessibilityNodeInfo): Boolean {
         if (node.isEditable) return true
         val cls = node.className?.toString().orEmpty()
         if (cls.contains("EditText", ignoreCase = true) ||
             cls.contains("SearchView", ignoreCase = true) ||
             cls.contains("Chip", ignoreCase = true) ||
             cls.contains("HorizontalScrollView", ignoreCase = true) ||
-            cls.contains("Switch", ignoreCase = true)
+            cls.contains("Switch", ignoreCase = true) ||
+            cls.contains("TabWidget", ignoreCase = true)
         ) {
             return true
         }

@@ -125,29 +125,56 @@ object PhoneActions {
             return "Swipe karne ke liye Accessibility settings mein Lyra enable karo."
         }
 
-        // --- Vague "play one / first video / koi play karo" directly on current screen ---
-        val isVaguePlay = (
+        // --- Universal Follow-up Play Commands ("bajao", "play it", "chalao", "first wala", "open first", etc.) ---
+        val normalizedFollowUp = lower.trim().trimEnd('.', '!', '?')
+            .replace(Regex("""\b(please|pls|ab|na|zaroor|yaar|boss|bro|bhaiya|isko|ise|usko|ye|yeh)\b"""), " ")
+            .replace(Regex("""\s+"""), " ")
+            .trim()
+        val isExactFollowUpPlay = normalizedFollowUp in setOf(
+            "bajao", "baja do", "baja", "play it", "play this", "play that",
+            "chalao", "chala do", "chala", "first wala", "pehla wala",
+            "pehle wala", "first one", "open first", "click first", "tap first",
+            "play first", "play one", "play any", "ek play", "ek bajao", "ek chalao"
+        )
+        val isVaguePlay = isExactFollowUpPlay || ((
             lower.contains("inmein se") || lower.contains("inme se") ||
                 lower.contains("koi video") || lower.contains("koi bhi video") ||
                 lower.contains("koi song") || lower.contains("koi bhi song") ||
                 lower.contains("ek video") || lower.contains("ek song") ||
                 lower.contains("first video") || lower.contains("first song") ||
+                lower.contains("first wala") || lower.contains("pehla wala") ||
                 lower.contains("play first") || lower.contains("play one") ||
-                lower.contains("play any") || lower.contains("ek play") ||
+                lower.contains("play any") || lower.contains("play it") ||
+                lower.contains("open first") || lower.contains("ek play") ||
                 lower.contains("ye video") || lower.contains("yeh video") ||
                 lower.contains("is video")
             ) && (
             lower.contains("play") || lower.contains("chalao") || lower.contains("chala") ||
-                lower.contains("bajao") || lower.contains("lagao") || lower.contains("open")
-            )
+                lower.contains("bajao") || lower.contains("lagao") || lower.contains("open") ||
+                lower.contains("wala") || lower.contains("first")
+            ))
         if (isVaguePlay) {
             if (acc != null) {
                 val activePkg = acc.rootInActiveWindow?.packageName?.toString()
-                val ok = acc.playFirstMediaResult(activePkg)
-                return if (ok) "Pehla video/song play kar diya!" else "Screen par koi playable video/song card nahi mila."
+                val queryHint = LyraAccessibilityService.pendingAutoPlayQuery
+                    ?: LyraAccessibilityService.lastAutoPlayQuery
+                val ok = acc.playFirstMediaResult(activePkg, queryHint)
+                if (ok) {
+                    LyraAccessibilityService.clearAutoPlay()
+                    return "Pehla result shuru ho gaya!"
+                }
+                // Arm polling in case search results are still loading on a slow connection
+                if (activePkg != null && activePkg != context.packageName) {
+                    LyraAccessibilityService.armAutoPlay(
+                        targetPackage = activePkg,
+                        query = queryHint,
+                        timeoutMs = LyraAccessibilityService.AUTO_PLAY_TIMEOUT_MS
+                    )
+                }
+                return LyraAccessibilityService.HONEST_TAP_FAILED_MESSAGE
             }
             ScreenAgent.ensureAccessibilityEnabled(context)
-            return "Video play karne ke liye Accessibility settings mein Lyra enable karo."
+            return "Result play karne ke liye Accessibility settings mein Lyra enable karo."
         }
 
         // --- Screen Reader (let Gemini summarize when Accessibility is ON) ---
@@ -161,7 +188,33 @@ object PhoneActions {
             return null
         }
 
-        // --- Explicit YouTube Play / Search (uses INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH + Accessibility fallback) ---
+        // --- Explicit YouTube Music Play ---
+        if (lower.contains("youtube music") || lower.contains("yt music")) {
+            val query = text.replaceFirst(Regex("(?i).*?(play|bajao|chalao|sunao|search)\\s+"), "")
+                .replace(Regex("(?i)\\b(youtube music|yt music|on|in|par|pe|play|bajao|chalao|sunao|song|gaana)\\b"), " ")
+                .replace(Regex("\\s+"), " ")
+                .trim()
+                .ifEmpty { "top hits" }
+            val intent = Intent(MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH).apply {
+                setPackage(LyraAccessibilityService.PKG_YOUTUBE_MUSIC)
+                putExtra(MediaStore.EXTRA_MEDIA_FOCUS, "vnd.android.cursor.item/*")
+                putExtra(SearchManager.QUERY, query)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            val started = runCatching { context.startActivity(intent) }.isSuccess
+            return if (started) {
+                LyraAccessibilityService.armAutoPlay(
+                    targetPackage = LyraAccessibilityService.PKG_YOUTUBE_MUSIC,
+                    query = query,
+                    timeoutMs = LyraAccessibilityService.AUTO_PLAY_TIMEOUT_MS
+                )
+                "YouTube Music par '$query' search khol rahi hoon, result aate hi play karti hoon!"
+            } else {
+                "YouTube Music open nahi ho paaya Boss."
+            }
+        }
+
+        // --- Explicit YouTube Play / Search (uses INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH + universal auto-play) ---
         if (com.lyra.assistant.ai.YouTubeAgentRouter.isDirectYouTubePlaybackRequest(text)) {
             val query = com.lyra.assistant.ai.YouTubeAgentRouter.extractYouTubePlayQuery(text)
             if (query.isNotEmpty()) {
@@ -169,7 +222,7 @@ object PhoneActions {
             }
         }
 
-        // --- Explicit Spotify Play ---
+        // --- Explicit Spotify Play (universal auto-play with 12s / 1.2s / 5 retries) ---
         if (lower.contains("spotify")) {
             val isRandom = lower.contains("random") || lower.contains("any song") || lower.contains("koi bhi")
             val query = if (isRandom) {
@@ -182,25 +235,30 @@ object PhoneActions {
                     .ifEmpty { "top hits" }
             }
             val intent = Intent(MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH).apply {
-                setPackage("com.spotify.music")
+                setPackage(LyraAccessibilityService.PKG_SPOTIFY)
                 putExtra(MediaStore.EXTRA_MEDIA_FOCUS, "vnd.android.cursor.item/*")
                 putExtra(SearchManager.QUERY, query)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
-            return try {
-                context.startActivity(intent)
-                "Spotify par '$query' play kar rahi hoon!"
-            } catch (e: Exception) {
-                val searchIntent = Intent(Intent.ACTION_VIEW, Uri.parse("spotify:search:" + Uri.encode(query)))
-                if (runCatching { context.startActivity(searchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }.isSuccess) {
-                    "Spotify par '$query' khol diya."
-                } else {
-                    openIntent(
-                        context,
-                        Intent(Intent.ACTION_VIEW, Uri.parse("https://open.spotify.com/search/" + Uri.encode(query))),
-                        "Spotify browser mein '$query' khol diya."
+            val searchIntent = Intent(Intent.ACTION_VIEW, Uri.parse("spotify:search:" + Uri.encode(query)))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            val webIntent = Intent(Intent.ACTION_VIEW, Uri.parse("https://open.spotify.com/search/" + Uri.encode(query)))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            return when {
+                runCatching { context.startActivity(intent) }.isSuccess ||
+                    runCatching { context.startActivity(searchIntent) }.isSuccess -> {
+                    LyraAccessibilityService.armAutoPlay(
+                        targetPackage = LyraAccessibilityService.PKG_SPOTIFY,
+                        query = query,
+                        timeoutMs = LyraAccessibilityService.AUTO_PLAY_TIMEOUT_MS
                     )
+                    "Spotify par '$query' search khol rahi hoon, result aate hi play karti hoon!"
                 }
+                else -> openIntent(
+                    context,
+                    webIntent,
+                    "Spotify browser mein '$query' khol diya."
+                )
             }
         }
 
